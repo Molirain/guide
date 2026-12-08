@@ -1,15 +1,16 @@
 services:
   focusguide:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: focusguide:latest
+    image: ghcr.io/molirain/guide:${IMAGE_TAG:-latest}
+    # 如需本地源码构建而非拉取 GitHub 预构建镜像，可取消下方注释并执行 docker compose up -d --build
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     container_name: focusguide
     restart: unless-stopped
     ports:
       - "${PORT:-8080}:8080"
     volumes:
-      # Persist SQLite database, cached favicons, Bing cache, and uploaded wallpapers
+      # 持久化 SQLite 数据库、图标缓存、Bing 缓存与上传壁纸
       - ./data:/app/data
     environment:
       HOST: "0.0.0.0"
@@ -17,13 +18,13 @@ services:
       DATA_DIR: "/app/data"
       GIN_MODE: "release"
       TZ: "Asia/Shanghai"
-      # Set a strong password to protect write APIs & /api/v1/nodes; leave empty for single-user passwordless mode
+      # 设置后写操作、导入导出与 /api/v1/nodes 需要登录鉴权；留空为单机免密模式
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
-      # Optional fixed HMAC secret (auto-generated in /app/data/.auth_secret if omitted)
+      # 可选固定 HMAC 签名密钥（留空时自动生成并保存在 /app/data/.auth_secret）
       AUTH_SECRET: "${AUTH_SECRET:-}"
-      # Maximum custom wallpaper upload size in MB
+      # 自定义壁纸最大上传体积（MB）
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-15}"
-      # Set true to preview 3 simulated telemetry nodes without connecting real agents
+      # 设为 true 可开启 3 台模拟探针节点（生产环境建议保持 false）
       ENABLE_MOCK_NODES: "${ENABLE_MOCK_NODES:-false}"
-      # Allowed CORS origins (comma-separated)
+      # 允许跨域来源列表（逗号分隔）
       CORS_ORIGINS: "${CORS_ORIGINS:-*}"

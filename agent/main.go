@@ -30,7 +30,8 @@ import (
 	gnet "github.com/shirou/gopsutil/v4/net"
 )
 
-const version = "1.0.0"
+// version can be overridden at build time via -ldflags="-X main.version=x.y.z".
+var version = "1.0.0"
 
 // MetricReport mirrors FocusGuide server's /api/v1/agent/ws & /api/v1/agent/report payload.
 // Strictly read-only telemetry: this agent intentionally contains NO remote command execution capability.

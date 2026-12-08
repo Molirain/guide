@@ -1,6 +1,6 @@
 [Unit]
 Description=FocusGuide Lightweight Telemetry Agent
-Documentation=https://github.com/focusguide/focusguide
+Documentation=https://github.com/Molirain/guide
 After=network-online.target
 Wants=network-online.target
 

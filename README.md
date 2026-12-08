@@ -14,116 +14,92 @@
 
 ```text
 .
-├── DESIGN.md              # 完整设计系统与 CSS 令牌规范
-├── docs/PROTOCOL.md       # 前后端与探针统一 REST / WebSocket 协议
-├── web/                   # Vite + React 19 + TypeScript + Tailwind CSS v4 前端
-├── server/                # Go 1.23+ 后端（Gin + modernc.org/sqlite + coder/websocket + go:embed）
-├── agent/                 # 轻量级单文件服务器探针（gopsutil/v4 + WebSocket，无 RCE）
-├── data/                  # 运行时 SQLite、图标缓存、本地壁纸与 Bing 缓存（.gitignore 已忽略）
-├── Makefile               # 一键单二进制构建、测试与交叉编译
-├── Dockerfile             # 多阶段极简镜像构建
-└── docker-compose.yml     # 生产部署编排文件
+├── .github/workflows/release.yml  # 打 v* 标签自动发布 GHCR 多架构镜像与全平台二进制
+├── DESIGN.md                      # 完整设计系统与 CSS 令牌规范
+├── docs/PROTOCOL.md               # 前后端与探针统一 REST / WebSocket 协议
+├── web/                           # Vite + React 19 + TypeScript + Tailwind CSS v4 前端
+├── server/                        # Go 1.23+ 后端（Gin + modernc.org/sqlite + coder/websocket + go:embed）
+├── agent/                         # 轻量级单文件服务器探针（gopsutil/v4 + WebSocket，无 RCE）
+├── data/                          # 运行时 SQLite、图标缓存、本地壁纸与 Bing 缓存（.gitignore 已忽略）
+├── Makefile                       # 一键单二进制构建、测试与交叉编译
+├── Dockerfile                     # 多阶段多架构（amd64/arm64）极简镜像构建
+└── docker-compose.yml             # 从 GitHub Container Registry 拉取镜像的编排文件
 ```
 
 ---
 
-## 1. 本地开发（前后端联调）
+## 1. Docker 部署（推荐：直接从 GitHub 拉取镜像）
 
-环境要求：**Go 1.23+**、**Node.js 20+**。
+镜像由 GitHub Actions 自动构建并发布至 GitHub Container Registry（支持 `linux/amd64` 与 `linux/arm64`）：
 
-### 启动后端（开启内置 Mock 节点便于联调）
+- 镜像地址：`ghcr.io/molirain/guide:latest`（或指定版本标签如 `ghcr.io/molirain/guide:v1.0.0`）
 
-```powershell
-# Windows PowerShell
-cd server
-$env:ENABLE_MOCK_NODES="true"
-go run ./cmd/server
-```
+### 方式 A：Docker Compose 一键部署（无需克隆仓库）
 
 ```bash
-# macOS / Linux
-cd server
-ENABLE_MOCK_NODES=true go run ./cmd/server
+mkdir -p focusguide && cd focusguide
+
+# 下载 docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/Molirain/guide/main/docker-compose.yml
+
+# 可选：写入 .env 设置管理员密码（留空则为单机免密模式）
+cat <<'EOF' > .env
+PORT=8080
+ADMIN_PASSWORD=your-strong-password
+IMAGE_TAG=latest
+EOF
+
+# 从 GitHub 拉取最新镜像并后台启动
+docker compose pull
+docker compose up -d
+
+# 查看状态与日志
+docker compose ps
+docker compose logs -f focusguide
 ```
 
-### 启动前端开发服务器
+### 方式 B：单行 `docker run` 部署
 
 ```bash
-cd web
-npm install
-npm run dev
+docker run -d \
+  --name focusguide \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v "$(pwd)/data:/app/data" \
+  -e TZ=Asia/Shanghai \
+  -e ADMIN_PASSWORD="your-strong-password" \
+  ghcr.io/molirain/guide:latest
 ```
 
-打开浏览器访问 `http://localhost:5173`。Vite 已自动将 `/api`（含 WebSocket）与 `/uploads` 代理至本地 `127.0.0.1:8080`。
+### 升级到最新版本
 
-### 全局快捷键
+```bash
+docker compose pull && docker compose up -d
+```
 
-| 快捷键 | 功能（输入框聚焦时自动禁用） |
-| :--- | :--- |
-| `/` | 立即聚焦搜索栏 |
-| `1` – `9` | 打开当前排序前 9 个书签（若为文件夹则展开弹窗） |
-| `z` | 切换专注净屏模式（Zen Mode） |
-| `Esc` | 逐层关闭弹窗/抽屉或失焦搜索框 |
+所有配置、书签、倒计时、图标缓存与上传壁纸均持久化在宿主机 `./data` 目录，升级镜像零数据丢失。
 
 ---
 
-## 2. 一体化单二进制构建与部署
+## 2. 环境变量说明
 
-使用根目录 `Makefile` 一键完成「前端打包 → 嵌入 `server/webembed/dist` → 编译单二进制」：
-
-```bash
-# macOS / Linux / Git Bash
-make build
-./bin/focusguide
-```
-
-Windows PowerShell 手动执行等价命令：
-
-```powershell
-cd web; npm install; npm run build:embed
-cd ..\server; $env:CGO_ENABLED="0"; go build -trimpath -ldflags="-s -w" -o ..\bin\focusguide.exe ./cmd/server
-cd ..; .\bin\focusguide.exe
-```
-
-单二进制内置完整前端静态资源与纯 Go SQLite 驱动（无需 CGO 或外部数据库），直接运行即可在 `http://localhost:8080` 提供服务。
-
-### 环境变量一览
-
-完整示例见 [`.env.example`](.env.example)：
+完整模板见 [`.env.example`](.env.example)：
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `HOST` | `0.0.0.0` | 监听主机地址 |
 | `PORT` | `8080` | 监听端口 |
-| `DATA_DIR` | `./data` | 运行时数据目录（SQLite、缓存图标、壁纸） |
+| `DATA_DIR` | `./data`（容器内为 `/app/data`） | 运行时数据目录（SQLite、缓存图标、壁纸） |
 | `ADMIN_PASSWORD` | 空（单机免密） | 设置后写操作、导入导出与 `/api/v1/nodes` 需登录鉴权 |
 | `AUTH_SECRET` | 自动生成于 `data/.auth_secret` | 鉴权 Token 签名密钥 |
 | `CORS_ORIGINS` | `*` | 允许跨域来源（逗号分隔） |
 | `MAX_UPLOAD_MB` | `15` | 自定义壁纸上传体积上限（MB） |
-| `ENABLE_MOCK_NODES` | `false` | 开启 3 台模拟探针节点（生产建议关闭） |
-| `GIN_MODE` | `debug` | 生产推荐 `release` |
+| `ENABLE_MOCK_NODES` | `false` | 开启 3 台模拟探针节点（生产环境建议保持 `false`） |
+| `GIN_MODE` | `debug`（容器内为 `release`） | 生产推荐 `release` |
 
 ---
 
-## 3. Docker 与 Docker Compose 部署
-
-```bash
-# 1. 可选：创建 .env 设置管理员密码
-echo "ADMIN_PASSWORD=your-strong-password" > .env
-
-# 2. 构建并后台启动
-docker compose up -d --build
-
-# 3. 查看健康状态与日志
-docker compose ps
-docker compose logs -f focusguide
-```
-
-持久化数据自动挂载至宿主机 `./data:/app/data`，升级镜像不会丢失任何配置、书签或壁纸。
-
----
-
-## 4. Nginx 反向代理配置（含 WebSocket 支持）
+## 3. Nginx 反向代理配置（含 WebSocket 支持）
 
 将 FocusGuide 部署在域名 HTTPS 后方时，务必为 `/api/v1/ws/telemetry` 与 `/api/v1/agent/ws` 透传 WebSocket 升级头并放宽上传体积：
 
@@ -163,31 +139,49 @@ server {
 
 ---
 
-## 5. 服务器探针 Agent 接入指南
+## 4. 服务器探针 Agent 接入指南
 
 `agent/` 为单文件轻量级只读采集器，**严格不包含任何 Shell/远程命令执行（RCE）代码**，内存占用极低。
 
-### 5.1 一键交叉编译三端静态二进制
-
-```bash
-# Linux / macOS / Git Bash（输出至 agent/dist/）
-bash agent/build.sh
-
-# Windows PowerShell
-.\agent\build.ps1
-```
-
-产物包含：
-- `agent/dist/focusguide-agent-linux-amd64`
-- `agent/dist/focusguide-agent-linux-arm64`
-- `agent/dist/focusguide-agent-windows-amd64.exe`
-
-### 5.2 在 FocusGuide 网页中创建节点
+### 4.1 在 FocusGuide 网页中创建节点
 
 1. 点击首页顶部探针胶囊或进入「设置 → 服务器探针与节点管理 → 管理探针节点」。
 2. 填写节点名称、分组、地区与系统标签并创建节点，复制系统自动生成的 `token`。
 
-### 5.3 命令行快速运行
+### 4.2 从 GitHub Releases 下载预编译探针并配置 systemd（Linux）
+
+```bash
+# 1. 自动识别架构并从 GitHub Releases 下载最新静态二进制
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64)  AGENT_BIN="focusguide-agent-linux-amd64" ;;
+  aarch64) AGENT_BIN="focusguide-agent-linux-arm64" ;;
+  *)       echo "Unsupported arch: $ARCH"; exit 1 ;;
+esac
+
+sudo curl -fsSL "https://github.com/Molirain/guide/releases/latest/download/${AGENT_BIN}" \
+  -o /usr/local/bin/focusguide-agent
+sudo chmod +x /usr/local/bin/focusguide-agent
+
+# 2. 创建受保护的环境变量文件
+sudo tee /etc/focusguide-agent.env >/dev/null <<'EOF'
+FOCUSGUIDE_SERVER=https://guide.example.com
+FOCUSGUIDE_TOKEN=替换为你的节点Token
+FOCUSGUIDE_INTERVAL=2s
+EOF
+sudo chmod 600 /etc/focusguide-agent.env
+
+# 3. 下载并启用 systemd 服务
+sudo curl -fsSL https://github.com/Molirain/guide/releases/latest/download/focusguide-agent.service \
+  -o /etc/systemd/system/focusguide-agent.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now focusguide-agent
+sudo systemctl status focusguide-agent
+```
+
+### 4.3 命令行直接运行 / Windows 节点
+
+从 [GitHub Releases](https://github.com/Molirain/guide/releases/latest) 下载对应平台文件（支持 `linux-amd64`、`linux-arm64`、`windows-amd64.exe`、`darwin-amd64`、`darwin-arm64`）：
 
 ```bash
 ./focusguide-agent \
@@ -204,23 +198,57 @@ bash agent/build.sh
 - `--ping-target` / `FOCUSGUIDE_PING_TARGET`：自定义 TCP 延迟探测目标（默认自动探测服务端主机端口）
 - `--disk-path` / `FOCUSGUIDE_DISK_PATH`：监控磁盘挂载点（Linux 默认 `/`，Windows 默认 `C:\`）
 
-### 5.4 Linux systemd 托管部署
+---
+
+## 5. 发布新版本（触发 GitHub Actions 自动构建）
+
+工作流 [.github/workflows/release.yml](.github/workflows/release.yml) 仅在推送以 `v` 开头的版本标签时触发：
 
 ```bash
-# 1. 复制对应架构的二进制到 /usr/local/bin/
-sudo install -m 0755 focusguide-agent-linux-amd64 /usr/local/bin/focusguide-agent
+git tag v1.0.0
+git push origin v1.0.0
+```
 
-# 2. 创建受保护的环境变量文件
-sudo tee /etc/focusguide-agent.env >/dev/null <<'EOF'
-FOCUSGUIDE_SERVER=https://guide.example.com
-FOCUSGUIDE_TOKEN=替换为你的节点Token
-FOCUSGUIDE_INTERVAL=2s
-EOF
-sudo chmod 600 /etc/focusguide-agent.env
+推送标签后，GitHub Actions 将自动执行：
+1. **Verify**：运行 `server/` Go 单元测试、`agent/` 静态检查、`web/` TypeScript 校验与构建。
+2. **Docker（GHCR）**：原生交叉编译并推送 `linux/amd64` + `linux/arm64` 双架构镜像至 `ghcr.io/molirain/guide:v1.0.0` 与 `:latest`。
+3. **GitHub Release**：自动编译并上传全平台 `focusguide-agent-*` 探针、`focusguide-*` 单二进制服务端、`focusguide-agent.service` 与 `checksums.txt`。
 
-# 3. 安装并启动 systemd 服务
-sudo cp agent/focusguide-agent.service /etc/systemd/system/focusguide-agent.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now focusguide-agent
-sudo systemctl status focusguide-agent
+> **首次发布提示**：首次推送镜像到 GHCR 后，如果包默认继承为 Private，请前往 GitHub 仓库右侧 **Packages → guide → Package settings → Change visibility** 切换为 **Public**，此后即可免登录直接 `docker pull ghcr.io/molirain/guide:latest`。
+
+---
+
+## 6. 本地开发与源码单二进制构建
+
+环境要求：**Go 1.23+**、**Node.js 20+**。
+
+### 本地前后端联调
+
+```powershell
+# 终端 1：启动后端（开启内置 3 台 Mock 探针节点）
+cd server
+$env:ENABLE_MOCK_NODES="true"
+go run ./cmd/server
+
+# 终端 2：启动 Vite 前端（自动代理 /api、/uploads 及 WebSocket 到本地 8080）
+cd web
+npm install
+npm run dev
+```
+
+全局快捷键（输入框聚焦时自动禁用）：`/` 聚焦搜索栏、`1–9` 打开前 9 个书签/文件夹、`z` 切换专注净屏模式、`Esc` 逐层关闭浮层或失焦。
+
+### 源码一键打包单二进制
+
+```bash
+# macOS / Linux / Git Bash
+make build          # 构建前端并嵌入 Go 单二进制 -> bin/focusguide
+make agent          # 交叉编译三平台探针 -> agent/dist/
+```
+
+```powershell
+# Windows PowerShell
+cd web; npm install; npm run build:embed
+cd ..\server; $env:CGO_ENABLED="0"; go build -trimpath -ldflags="-s -w" -o ..\bin\focusguide.exe ./cmd/server
+.\..\agent\build.ps1
 ```

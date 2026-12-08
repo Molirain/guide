@@ -1,0 +1,211 @@
+name: Release Docker Image & Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/molirain/guide
+
+jobs:
+  verify:
+    name: Verify Server, Agent & Web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: |
+            server/go.sum
+            agent/go.sum
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Verify Go Server
+        working-directory: server
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Verify Go Agent
+        working-directory: agent
+        run: go vet ./...
+
+      - name: Verify Frontend TypeScript & Build
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+  docker:
+    name: Build & Push GHCR Multi-Arch Image
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release-binaries:
+    name: Build & Publish Agent + Server Release Binaries
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: |
+            server/go.sum
+            agent/go.sum
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build & Embed Frontend for Single-Binary Server
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:embed
+
+      - name: Cross-compile FocusGuide Agent & Server Binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          OUT_DIR="${RUNNER_TEMP}/release-assets"
+          mkdir -p "${OUT_DIR}"
+
+          AGENT_TARGETS=(
+            "linux/amd64"
+            "linux/arm64"
+            "windows/amd64"
+            "darwin/amd64"
+            "darwin/arm64"
+          )
+
+          echo "=== Building FocusGuide Agent (${VERSION}) ==="
+          pushd agent >/dev/null
+          for target in "${AGENT_TARGETS[@]}"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            EXT=""
+            if [ "${GOOS}" = "windows" ]; then EXT=".exe"; fi
+            OUT_FILE="${OUT_DIR}/focusguide-agent-${GOOS}-${GOARCH}${EXT}"
+            echo "Building ${OUT_FILE}..."
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o "${OUT_FILE}" .
+          done
+          popd >/dev/null
+
+          SERVER_TARGETS=(
+            "linux/amd64"
+            "linux/arm64"
+            "windows/amd64"
+          )
+
+          echo "=== Building FocusGuide Single-Binary Server (${VERSION}) ==="
+          pushd server >/dev/null
+          for target in "${SERVER_TARGETS[@]}"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            EXT=""
+            if [ "${GOOS}" = "windows" ]; then EXT=".exe"; fi
+            OUT_FILE="${OUT_DIR}/focusguide-${GOOS}-${GOARCH}${EXT}"
+            echo "Building ${OUT_FILE}..."
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags="-s -w" -o "${OUT_FILE}" ./cmd/server
+          done
+          popd >/dev/null
+
+          cp agent/focusguide-agent.service "${OUT_DIR}/focusguide-agent.service"
+
+          pushd "${OUT_DIR}" >/dev/null
+          sha256sum focusguide-* > checksums.txt
+          ls -lh
+          popd >/dev/null
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## Docker Image (GHCR)
+
+            ```bash
+            docker pull ghcr.io/molirain/guide:${{ github.ref_name }}
+            docker pull ghcr.io/molirain/guide:latest
+            ```
+
+            ## Probe Agent Quick Download
+
+            - **Linux amd64**: `focusguide-agent-linux-amd64`
+            - **Linux arm64**: `focusguide-agent-linux-arm64`
+            - **Windows amd64**: `focusguide-agent-windows-amd64.exe`
+            - **macOS amd64 / arm64**: `focusguide-agent-darwin-amd64` / `focusguide-agent-darwin-arm64`
+            - **Systemd Unit**: `focusguide-agent.service`
+          files: |
+            ${{ runner.temp }}/release-assets/*

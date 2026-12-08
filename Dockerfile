@@ -1,5 +1,5 @@
-# Stage 1: Build Vite + React 19 frontend
-FROM node:22-alpine AS web-builder
+# Stage 1: Build Vite + React 19 frontend on native builder architecture (fast multi-arch builds)
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web-builder
 WORKDIR /src/web
 
 COPY web/package.json web/package-lock.json* ./
@@ -8,8 +8,10 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
-# Stage 2: Embed frontend & compile CGO-free static Go binary
-FROM golang:1.23-alpine AS server-builder
+# Stage 2: Embed frontend & cross-compile CGO-free static Go binary
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS server-builder
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
 WORKDIR /src/server
 
 COPY server/go.mod server/go.sum ./
@@ -19,7 +21,8 @@ COPY server/ ./
 RUN rm -rf ./webembed/dist && mkdir -p ./webembed/dist
 COPY --from=web-builder /src/web/dist/ ./webembed/dist/
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/focusguide ./cmd/server
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/focusguide ./cmd/server
 
 # Stage 3: Ultra-slim runtime image
 FROM alpine:3.21
