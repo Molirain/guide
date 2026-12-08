@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FocusGuide — 个人极简起始页</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300..700;1,9..40,300..700&family=JetBrains+Mono:wght@300;400;500&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      // Synchronous cold-start CSS variable hydration to prevent white flash and layout shift.
+      (function () {
+        try {
+          var raw = localStorage.getItem('focusguide:store:v1');
+          var root = document.documentElement;
+          var theme = 'dark';
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            var cfg = parsed && parsed.state && parsed.state.config;
+            if (cfg) {
+              var mode = cfg.theme || 'system';
+              if (mode === 'light') {
+                theme = 'light';
+              } else if (mode === 'dark') {
+                theme = 'dark';
+              } else {
+                theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+              }
+              if (cfg.wallpaper) {
+                root.style.setProperty('--fg-wallpaper-blur', (cfg.wallpaper.blur ?? 0) + 'px');
+                root.style.setProperty('--fg-wallpaper-dim', String((cfg.wallpaper.dim ?? 32) / 100));
+              }
+              if (cfg.card) {
+                root.style.setProperty('--fg-icon-size', (cfg.card.icon_size ?? 64) + 'px');
+                root.style.setProperty('--fg-card-radius', (cfg.card.border_radius ?? 16) + 'px');
+                root.style.setProperty('--fg-show-site-name', cfg.card.show_site_name === false ? 'none' : 'block');
+                root.style.setProperty('--fg-grid-cols', String(cfg.card.columns ?? 6));
+              }
+            }
+          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+            theme = 'light';
+          }
+          root.setAttribute('data-theme', theme);
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

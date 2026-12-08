@@ -1,0 +1,11 @@
+.git
+.gitignore
+data/
+bin/
+web/node_modules/
+web/dist/
+agent/dist/
+.env
+.env.*
+*.exe
+*.log

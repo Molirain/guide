@@ -1,0 +1,186 @@
+import type {
+  AppConfig,
+  AuthStatus,
+  BingWallpaper,
+  Bookmark,
+  BookmarkReorderItem,
+  Countdown,
+  ExportBundle,
+  ProbeNode,
+  TelemetryBroadcast,
+  Todo,
+  Wallpaper,
+} from '@/types';
+
+interface Envelope<T> {
+  code: number;
+  message: string;
+  data: T;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+    this.name = 'ApiError';
+  }
+}
+
+let bearerToken = '';
+
+export function setApiToken(token: string) {
+  bearerToken = token;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (bearerToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${bearerToken}`);
+  }
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(`/api/v1${path}`, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+
+  const text = await res.text();
+  let parsed: Envelope<T> | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as Envelope<T>) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (!res.ok || (parsed && parsed.code !== 0)) {
+    throw new ApiError(res.status, parsed?.message || res.statusText || '请求失败');
+  }
+
+  return (parsed ? parsed.data : (undefined as unknown as T));
+}
+
+export const api = {
+  // Auth
+  getAuthStatus: () => request<AuthStatus>('/auth/status'),
+  login: (password: string) =>
+    request<{ token: string; expires_at: number; mode: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  logout: () => request<{ logged_out: boolean }>('/auth/logout', { method: 'POST' }),
+
+  // Config & Backup
+  getConfig: () => request<AppConfig>('/config'),
+  updateConfig: (cfg: AppConfig) =>
+    request<AppConfig>('/config', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    }),
+  exportAll: () => request<ExportBundle>('/export'),
+  importAll: (bundle: ExportBundle) =>
+    request<ExportBundle>('/import', {
+      method: 'POST',
+      body: JSON.stringify(bundle),
+    }),
+
+  // Bookmarks
+  listBookmarks: () => request<Bookmark[]>('/bookmarks'),
+  createBookmark: (payload: Partial<Bookmark>) =>
+    request<Bookmark>('/bookmarks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateBookmark: (id: string, payload: Partial<Bookmark>) =>
+    request<Bookmark>(`/bookmarks/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteBookmark: (id: string, deleteChildren = false) =>
+    request<{ id: string; deleted: boolean }>(
+      `/bookmarks/${encodeURIComponent(id)}${deleteChildren ? '?delete_children=true' : ''}`,
+      { method: 'DELETE' },
+    ),
+  reorderBookmarks: (items: BookmarkReorderItem[]) =>
+    request<Bookmark[]>('/bookmarks/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    }),
+
+  // Todos & Notes
+  listTodos: () => request<Todo[]>('/todos'),
+  createTodo: (payload: Partial<Todo>) =>
+    request<Todo>('/todos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTodo: (id: string, payload: Partial<Todo>) =>
+    request<Todo>(`/todos/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteTodo: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/todos/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Countdowns
+  listCountdowns: () => request<Countdown[]>('/countdowns'),
+  createCountdown: (payload: Partial<Countdown>) =>
+    request<Countdown>('/countdowns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCountdown: (id: string, payload: Partial<Countdown>) =>
+    request<Countdown>(`/countdowns/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteCountdown: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/countdowns/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Wallpapers
+  listBingWallpapers: (refresh = false) =>
+    request<{ cached_at: number; items: BingWallpaper[] }>(
+      `/bing/wallpapers${refresh ? '?refresh=true' : ''}`,
+    ),
+  listWallpapers: () => request<Wallpaper[]>('/wallpapers'),
+  uploadWallpaper: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<Wallpaper>('/wallpapers/upload', {
+      method: 'POST',
+      body: form,
+    });
+  },
+  deleteWallpaper: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/wallpapers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Telemetry & Nodes
+  listNodes: () => request<ProbeNode[]>('/nodes'),
+  createNode: (payload: { name: string; group_name?: string; region?: string; os?: string }) =>
+    request<ProbeNode>('/nodes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNode: (
+    id: string,
+    payload: { name?: string; group_name?: string; region?: string; os?: string; rotate_token?: boolean },
+  ) =>
+    request<ProbeNode>(`/nodes/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteNode: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/nodes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  getTelemetrySnapshot: () => request<TelemetryBroadcast>('/telemetry/snapshot'),
+};

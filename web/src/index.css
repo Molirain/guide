@@ -1,0 +1,378 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  /* === Typography === */
+  --fg-font-sans: "DM Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --fg-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* === Core Palette (Dark Frosted Default) === */
+  --fg-bg: #0f141a;
+  --fg-surface-lowest: #0a0f14;
+  --fg-surface-low: #171c22;
+  --fg-surface: #1b2026;
+  --fg-surface-high: #252a31;
+  --fg-surface-highest: #30353c;
+
+  --fg-text-primary: #dee3eb;
+  --fg-text-strong: #f1f5f9;
+  --fg-text-secondary: #c3c7ce;
+  --fg-text-muted: #8d9198;
+
+  --fg-primary: #a9caee;
+  --fg-primary-container: #7c9cbf;
+  --fg-primary-tint: rgba(124, 156, 191, 0.22);
+  --fg-primary-tint-hover: rgba(124, 156, 191, 0.34);
+  --fg-on-primary: #0d3250;
+  --fg-secondary: #b4c9dd;
+  --fg-tertiary: #edbf82;
+  --fg-tertiary-container: #bc925a;
+  --fg-error: #ffb4ab;
+  --fg-error-container: rgba(147, 0, 10, 0.32);
+  --fg-status-online: #62c39d;
+
+  /* === Glassmorphism Surfaces === */
+  --fg-glass-base-bg: rgba(15, 20, 26, 0.48);
+  --fg-glass-base-hover: rgba(15, 20, 26, 0.64);
+  --fg-glass-tile-bg: rgba(15, 20, 26, 0.46);
+  --fg-glass-tile-hover: rgba(15, 20, 26, 0.68);
+  --fg-glass-nested-bg: rgba(23, 28, 34, 0.62);
+  --fg-glass-nested-hover: rgba(37, 42, 49, 0.72);
+  --fg-glass-modal-bg: rgba(15, 20, 26, 0.78);
+  --fg-glass-telemetry-bg: rgba(27, 32, 38, 0.86);
+  --fg-scrim-bg: rgba(10, 15, 20, 0.60);
+  --fg-vignette-gradient: linear-gradient(180deg, rgba(10, 15, 20, 0.52) 0%, rgba(15, 20, 26, 0.28) 50%, rgba(10, 15, 20, 0.72) 100%);
+
+  --fg-blur-sm: blur(16px) saturate(135%);
+  --fg-blur-md: blur(20px) saturate(140%);
+  --fg-blur-lg: blur(28px) saturate(150%);
+
+  /* === Borders & Elevation === */
+  --fg-border-subtle: rgba(255, 255, 255, 0.08);
+  --fg-border-hover: rgba(255, 255, 255, 0.18);
+  --fg-border-focus: rgba(169, 202, 238, 0.55);
+  --fg-divider: rgba(255, 255, 255, 0.08);
+  --fg-track-bg: rgba(255, 255, 255, 0.10);
+
+  --fg-shadow-glass: 0 12px 32px -8px rgba(0, 0, 0, 0.35);
+  --fg-shadow-tile: 0 10px 28px -8px rgba(0, 0, 0, 0.35);
+  --fg-shadow-tile-hover: 0 14px 32px -8px rgba(0, 0, 0, 0.48);
+  --fg-shadow-modal: 0 24px 64px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --fg-text-shadow-clock: 0 4px 20px rgba(0, 0, 0, 0.48);
+  --fg-text-shadow-label: 0 2px 8px rgba(0, 0, 0, 0.45);
+  --fg-hero-text: #f1f5f9;
+  --fg-hero-subtext: rgba(222, 227, 235, 0.82);
+
+  /* === Radius & User-Configurable Geometry === */
+  --fg-radius-sm: 4px;
+  --fg-radius-default: 8px;
+  --fg-radius-md: 12px;
+  --fg-radius-lg: 16px;
+  --fg-radius-xl: 24px;
+  --fg-radius-full: 9999px;
+
+  --fg-icon-size: 64px;
+  --fg-card-radius: 16px;
+  --fg-show-site-name: block;
+  --fg-grid-cols: 6;
+  --fg-wallpaper-blur: 0px;
+  --fg-wallpaper-dim: 0.32;
+
+  /* === Motion === */
+  --fg-ease-micro: cubic-bezier(0.2, 0, 0, 1);
+  --fg-ease-calm: cubic-bezier(0.16, 1, 0.3, 1);
+  --fg-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --fg-bg: #eef2f6;
+  --fg-surface-lowest: #e4ebf2;
+  --fg-surface-low: #f8fafc;
+  --fg-surface: #ffffff;
+  --fg-surface-high: #eef3f8;
+  --fg-surface-highest: #dce4ee;
+
+  --fg-text-primary: #161e28;
+  --fg-text-strong: #0f172a;
+  --fg-text-secondary: #4e5d6e;
+  --fg-text-muted: #768596;
+
+  --fg-primary: #35628b;
+  --fg-primary-container: #5c87b2;
+  --fg-primary-tint: rgba(53, 98, 139, 0.14);
+  --fg-primary-tint-hover: rgba(53, 98, 139, 0.24);
+  --fg-on-primary: #f8fafc;
+  --fg-secondary: #53718d;
+  --fg-tertiary: #b57622;
+  --fg-tertiary-container: #d89b44;
+  --fg-error: #c44545;
+  --fg-error-container: rgba(196, 69, 69, 0.14);
+  --fg-status-online: #1f8a64;
+
+  --fg-glass-base-bg: rgba(248, 250, 252, 0.68);
+  --fg-glass-base-hover: rgba(255, 255, 255, 0.82);
+  --fg-glass-tile-bg: rgba(255, 255, 255, 0.64);
+  --fg-glass-tile-hover: rgba(255, 255, 255, 0.86);
+  --fg-glass-nested-bg: rgba(255, 255, 255, 0.62);
+  --fg-glass-nested-hover: rgba(255, 255, 255, 0.88);
+  --fg-glass-modal-bg: rgba(248, 250, 252, 0.92);
+  --fg-glass-telemetry-bg: rgba(248, 250, 252, 0.94);
+  --fg-scrim-bg: rgba(15, 23, 42, 0.28);
+  --fg-vignette-gradient: linear-gradient(180deg, rgba(15, 23, 42, 0.26) 0%, rgba(15, 23, 42, 0.10) 48%, rgba(15, 23, 42, 0.34) 100%);
+
+  --fg-blur-sm: blur(16px) saturate(150%);
+  --fg-blur-md: blur(20px) saturate(160%);
+  --fg-blur-lg: blur(28px) saturate(170%);
+
+  --fg-border-subtle: rgba(15, 23, 42, 0.09);
+  --fg-border-hover: rgba(15, 23, 42, 0.18);
+  --fg-border-focus: rgba(53, 98, 139, 0.50);
+  --fg-divider: rgba(15, 23, 42, 0.09);
+  --fg-track-bg: rgba(15, 23, 42, 0.10);
+
+  --fg-shadow-glass: 0 10px 28px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  --fg-shadow-tile: 0 8px 24px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  --fg-shadow-tile-hover: 0 14px 30px -8px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --fg-shadow-modal: 0 24px 60px -12px rgba(15, 23, 42, 0.20), 0 0 0 1px rgba(255, 255, 255, 0.72);
+  --fg-text-shadow-clock: 0 4px 22px rgba(15, 23, 42, 0.42);
+  --fg-text-shadow-label: 0 2px 10px rgba(15, 23, 42, 0.48);
+  --fg-hero-text: #f8fafc;
+  --fg-hero-subtext: rgba(241, 245, 249, 0.90);
+
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100dvh;
+  background-color: var(--fg-bg);
+  color: var(--fg-text-primary);
+  font-family: var(--fg-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* === Typography Utilities === */
+.fg-mono {
+  font-family: var(--fg-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.fg-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* === Optical Glassmorphism Surfaces === */
+.fg-glass {
+  background-color: var(--fg-glass-base-bg);
+  backdrop-filter: var(--fg-blur-md);
+  -webkit-backdrop-filter: var(--fg-blur-md);
+  border: 1px solid var(--fg-border-subtle);
+  box-shadow: var(--fg-shadow-glass);
+  transition: background-color 150ms var(--fg-ease-micro), border-color 150ms var(--fg-ease-micro), transform 150ms var(--fg-ease-micro);
+}
+
+.fg-glass-interactive:hover {
+  background-color: var(--fg-glass-base-hover);
+  border-color: var(--fg-border-hover);
+}
+
+.fg-glass-tile {
+  width: var(--fg-icon-size);
+  height: var(--fg-icon-size);
+  border-radius: var(--fg-card-radius);
+  background-color: var(--fg-glass-tile-bg);
+  backdrop-filter: var(--fg-blur-md);
+  -webkit-backdrop-filter: var(--fg-blur-md);
+  border: 1px solid var(--fg-border-subtle);
+  box-shadow: var(--fg-shadow-tile);
+  transition: background-color 150ms var(--fg-ease-micro), border-color 150ms var(--fg-ease-micro), box-shadow 150ms var(--fg-ease-micro), transform 150ms var(--fg-ease-micro);
+}
+
+.fg-glass-tile:hover {
+  background-color: var(--fg-glass-tile-hover);
+  border-color: var(--fg-border-hover);
+  box-shadow: var(--fg-shadow-tile-hover);
+  transform: translateY(-2px);
+}
+
+.fg-glass-nested {
+  background-color: var(--fg-glass-nested-bg);
+  backdrop-filter: var(--fg-blur-sm);
+  -webkit-backdrop-filter: var(--fg-blur-sm);
+  border: 1px solid var(--fg-border-subtle);
+  transition: background-color 150ms var(--fg-ease-micro), border-color 150ms var(--fg-ease-micro);
+}
+
+.fg-glass-modal {
+  background-color: var(--fg-glass-modal-bg);
+  backdrop-filter: var(--fg-blur-lg);
+  -webkit-backdrop-filter: var(--fg-blur-lg);
+  border: 1px solid var(--fg-border-subtle);
+  box-shadow: var(--fg-shadow-modal);
+}
+
+.fg-glass-telemetry {
+  background-color: var(--fg-glass-telemetry-bg);
+  backdrop-filter: var(--fg-blur-lg);
+  -webkit-backdrop-filter: var(--fg-blur-lg);
+  border: 1px solid var(--fg-border-subtle);
+  box-shadow: var(--fg-shadow-modal);
+}
+
+.fg-scrim {
+  background-color: var(--fg-scrim-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* Site name toggle bound directly to CSS Variable for 0ms 60fps updates */
+.fg-site-label {
+  display: var(--fg-show-site-name, block);
+  color: var(--fg-hero-text);
+  text-shadow: var(--fg-text-shadow-label);
+}
+
+/* Crisp contrast halo for dark monochrome brand icons (e.g. GitHub) on dark frosted tiles */
+[data-theme="dark"] .fg-site-icon-img {
+  filter: drop-shadow(0 0 1.5px rgba(241, 245, 249, 0.72)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.28));
+}
+
+/* Custom slim range slider matching DESIGN.md */
+input[type="range"].fg-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--fg-track-bg);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].fg-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--fg-primary);
+  border: 2px solid var(--fg-bg);
+  box-shadow: 0 0 0 1px var(--fg-border-focus);
+  cursor: pointer;
+  transition: transform 150ms var(--fg-ease-micro);
+}
+
+input[type="range"].fg-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].fg-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--fg-primary);
+  border: 2px solid var(--fg-bg);
+  box-shadow: 0 0 0 1px var(--fg-border-focus);
+  cursor: pointer;
+}
+
+/* Subtle custom scrollbars */
+.fg-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.fg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.fg-scroll::-webkit-scrollbar-thumb {
+  background: var(--fg-border-hover);
+  border-radius: 9999px;
+}
+
+/* Entrance animations (GPU transform & opacity only) */
+@keyframes fgModalIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes fgDrawerIn {
+  from {
+    opacity: 0.4;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes fgFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fgPulse {
+  0%, 100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(1.65);
+  }
+}
+
+.fg-animate-modal {
+  animation: fgModalIn 220ms var(--fg-ease-calm) both;
+}
+
+.fg-animate-drawer {
+  animation: fgDrawerIn 260ms var(--fg-ease-calm) both;
+}
+
+.fg-animate-fade {
+  animation: fgFadeIn 180ms var(--fg-ease-micro) both;
+}
+
+.fg-animate-pulse {
+  animation: fgPulse 2000ms cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fg-animate-modal,
+  .fg-animate-drawer,
+  .fg-animate-fade,
+  .fg-animate-pulse {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}

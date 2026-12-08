@@ -1,0 +1,24 @@
+[Unit]
+Description=FocusGuide Lightweight Telemetry Agent
+Documentation=https://github.com/focusguide/focusguide
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Recommended: store FOCUSGUIDE_SERVER and FOCUSGUIDE_TOKEN in /etc/focusguide-agent.env (chmod 600)
+EnvironmentFile=-/etc/focusguide-agent.env
+ExecStart=/usr/local/bin/focusguide-agent --interval 2s
+Restart=always
+RestartSec=5s
+
+# Minimal privilege hardening (agent is strictly read-only telemetry with zero shell execution)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=64M
+CPUQuota=15%
+
+[Install]
+WantedBy=multi-user.target

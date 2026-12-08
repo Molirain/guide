@@ -1,0 +1,29 @@
+services:
+  focusguide:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: focusguide:latest
+    container_name: focusguide
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      # Persist SQLite database, cached favicons, Bing cache, and uploaded wallpapers
+      - ./data:/app/data
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      DATA_DIR: "/app/data"
+      GIN_MODE: "release"
+      TZ: "Asia/Shanghai"
+      # Set a strong password to protect write APIs & /api/v1/nodes; leave empty for single-user passwordless mode
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # Optional fixed HMAC secret (auto-generated in /app/data/.auth_secret if omitted)
+      AUTH_SECRET: "${AUTH_SECRET:-}"
+      # Maximum custom wallpaper upload size in MB
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-15}"
+      # Set true to preview 3 simulated telemetry nodes without connecting real agents
+      ENABLE_MOCK_NODES: "${ENABLE_MOCK_NODES:-false}"
+      # Allowed CORS origins (comma-separated)
+      CORS_ORIGINS: "${CORS_ORIGINS:-*}"

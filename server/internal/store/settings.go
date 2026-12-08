@@ -1,0 +1,249 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"focusguide/server/internal/model"
+)
+
+const appConfigKey = "app_config"
+
+// GetConfig reads the global AppConfig JSON, merging onto defaults for forward compatibility.
+func (s *Store) GetConfig(ctx context.Context) (model.AppConfig, error) {
+	cfg := model.DefaultAppConfig()
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, appConfigKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, err
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return model.DefaultAppConfig(), fmt.Errorf("unmarshal app_config: %w", err)
+	}
+	return normalizeConfig(cfg), nil
+}
+
+// SaveConfig validates and stores the global AppConfig JSON.
+func (s *Store) SaveConfig(ctx context.Context, cfg model.AppConfig) (model.AppConfig, error) {
+	cfg = normalizeConfig(cfg)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	now := time.Now().Unix()
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		appConfigKey, string(raw), now,
+	)
+	return cfg, err
+}
+
+// ExportAll builds a complete portable backup bundle.
+func (s *Store) ExportAll(ctx context.Context) (model.ExportBundle, error) {
+	cfg, err := s.GetConfig(ctx)
+	if err != nil {
+		return model.ExportBundle{}, err
+	}
+	bookmarks, err := s.ListBookmarks(ctx)
+	if err != nil {
+		return model.ExportBundle{}, err
+	}
+	todos, err := s.ListTodos(ctx)
+	if err != nil {
+		return model.ExportBundle{}, err
+	}
+	countdowns, err := s.ListCountdowns(ctx)
+	if err != nil {
+		return model.ExportBundle{}, err
+	}
+	return model.ExportBundle{
+		Version:    1,
+		ExportedAt: time.Now().Unix(),
+		Config:     cfg,
+		Bookmarks:  bookmarks,
+		Todos:      todos,
+		Countdowns: countdowns,
+	}, nil
+}
+
+// ImportAll atomically replaces config, bookmarks, todos, and countdowns from an ExportBundle.
+func (s *Store) ImportAll(ctx context.Context, bundle model.ExportBundle) error {
+	now := time.Now().Unix()
+	cfg := normalizeConfig(bundle.Config)
+	rawCfg, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		appConfigKey, string(rawCfg), now,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM bookmarks`); err != nil {
+		return err
+	}
+
+	// Insert folders first so parent_id FK references are always satisfied.
+	idSet := make(map[string]struct{}, len(bundle.Bookmarks))
+	for i := range bundle.Bookmarks {
+		if bundle.Bookmarks[i].ID == "" {
+			bundle.Bookmarks[i].ID = NewID()
+		}
+		if bundle.Bookmarks[i].Type != "folder" {
+			bundle.Bookmarks[i].Type = "link"
+		}
+		if bundle.Bookmarks[i].IconType == "" {
+			bundle.Bookmarks[i].IconType = "auto"
+		}
+		if bundle.Bookmarks[i].CreatedAt == 0 {
+			bundle.Bookmarks[i].CreatedAt = now
+		}
+		bundle.Bookmarks[i].UpdatedAt = now
+		idSet[bundle.Bookmarks[i].ID] = struct{}{}
+	}
+
+	// Pass 1: insert all items with NULL parent_id to avoid arbitrary nesting order FK failures.
+	for _, b := range bundle.Bookmarks {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO bookmarks(id, parent_id, type, title, url, icon_type, icon_value, sort_order, created_at, updated_at)
+			 VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			b.ID, b.Type, b.Title, b.URL, b.IconType, b.IconValue, b.SortOrder, b.CreatedAt, b.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+	// Pass 2: restore valid parent_id links.
+	for _, b := range bundle.Bookmarks {
+		if b.ParentID != nil && *b.ParentID != "" && *b.ParentID != b.ID {
+			if _, ok := idSet[*b.ParentID]; ok {
+				if _, err := tx.ExecContext(ctx, `UPDATE bookmarks SET parent_id = ? WHERE id = ?`, *b.ParentID, b.ID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM todos`); err != nil {
+		return err
+	}
+	for _, t := range bundle.Todos {
+		id := t.ID
+		if id == "" {
+			id = NewID()
+		}
+		typ := t.Type
+		if typ != "note" {
+			typ = "todo"
+		}
+		created := t.CreatedAt
+		if created == 0 {
+			created = now
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO todos(id, type, content, completed, pinned, sort_order, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, typ, t.Content, boolToInt(t.Completed), boolToInt(t.Pinned), t.SortOrder, created, now,
+		); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM countdowns`); err != nil {
+		return err
+	}
+	for _, c := range bundle.Countdowns {
+		id := c.ID
+		if id == "" {
+			id = NewID()
+		}
+		created := c.CreatedAt
+		if created == 0 {
+			created = now
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO countdowns(id, title, target_date, pinned, sort_order, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, c.Title, c.TargetDate, boolToInt(c.Pinned), c.SortOrder, created, now,
+		); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func normalizeConfig(cfg model.AppConfig) model.AppConfig {
+	def := model.DefaultAppConfig()
+	switch cfg.Theme {
+	case "light", "dark", "system":
+	default:
+		cfg.Theme = def.Theme
+	}
+	switch cfg.Wallpaper.Mode {
+	case "bing", "custom", "url":
+	default:
+		cfg.Wallpaper.Mode = def.Wallpaper.Mode
+	}
+	if cfg.Wallpaper.Blur < 0 {
+		cfg.Wallpaper.Blur = 0
+	} else if cfg.Wallpaper.Blur > 32 {
+		cfg.Wallpaper.Blur = 32
+	}
+	if cfg.Wallpaper.Dim < 0 {
+		cfg.Wallpaper.Dim = 0
+	} else if cfg.Wallpaper.Dim > 80 {
+		cfg.Wallpaper.Dim = 80
+	}
+	if cfg.Card.IconSize < 40 || cfg.Card.IconSize > 88 {
+		cfg.Card.IconSize = def.Card.IconSize
+	}
+	if cfg.Card.BorderRadius < 0 || cfg.Card.BorderRadius > 32 {
+		cfg.Card.BorderRadius = def.Card.BorderRadius
+	}
+	if cfg.Card.Columns < 3 || cfg.Card.Columns > 10 {
+		cfg.Card.Columns = def.Card.Columns
+	}
+	if cfg.Search.DefaultEngine == "" {
+		cfg.Search.DefaultEngine = def.Search.DefaultEngine
+	}
+	if cfg.Search.SuggestionProvider != "bing" && cfg.Search.SuggestionProvider != "baidu" {
+		cfg.Search.SuggestionProvider = def.Search.SuggestionProvider
+	}
+	if len(cfg.Search.Engines) == 0 {
+		cfg.Search.Engines = def.Search.Engines
+	}
+	if cfg.Search.Bangs == nil {
+		cfg.Search.Bangs = def.Search.Bangs
+	}
+	if cfg.Weather.Unit != "F" {
+		cfg.Weather.Unit = "C"
+	}
+	if cfg.Widgets.PomodoroMinutes <= 0 || cfg.Widgets.PomodoroMinutes > 180 {
+		cfg.Widgets.PomodoroMinutes = def.Widgets.PomodoroMinutes
+	}
+	if cfg.Widgets.PomodoroShortBreak <= 0 || cfg.Widgets.PomodoroShortBreak > 60 {
+		cfg.Widgets.PomodoroShortBreak = def.Widgets.PomodoroShortBreak
+	}
+	if cfg.Widgets.PomodoroLongBreak <= 0 || cfg.Widgets.PomodoroLongBreak > 90 {
+		cfg.Widgets.PomodoroLongBreak = def.Widgets.PomodoroLongBreak
+	}
+	return cfg
+}

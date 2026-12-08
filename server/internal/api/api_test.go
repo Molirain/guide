@@ -1,0 +1,634 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
+
+	"focusguide/server/internal/api"
+	"focusguide/server/internal/auth"
+	"focusguide/server/internal/config"
+	"focusguide/server/internal/model"
+	"focusguide/server/internal/service"
+	"focusguide/server/internal/store"
+	"focusguide/server/internal/telemetry"
+)
+
+// Minimal valid 1x1 PNG image bytes.
+var tinyPNG = mustDecodeBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+
+func mustDecodeBase64(s string) []byte {
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+type testEnv struct {
+	router  *gin.Engine
+	store   *store.Store
+	hub     *telemetry.Hub
+	bing    *service.BingService
+	favicon *service.FaviconService
+	cfg     *config.Config
+	cancel  context.CancelFunc
+}
+
+func setupTestEnv(t *testing.T, adminPassword string) *testEnv {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	tmpDir := t.TempDir()
+	cfg := &config.Config{
+		Host:          "127.0.0.1",
+		Port:          "0",
+		DataDir:       tmpDir,
+		AdminPassword: adminPassword,
+		CORSOrigins:   []string{"*"},
+		MaxUploadMB:   5,
+		GinMode:       gin.TestMode,
+	}
+
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	authMgr, err := auth.NewManager(cfg.AdminPassword, "test-secret-key-for-hmac-signing", tmpDir)
+	if err != nil {
+		t.Fatalf("init auth: %v", err)
+	}
+
+	hub := telemetry.NewHub()
+	hub.SetBroadcastInterval(50 * time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go hub.Start(ctx)
+	t.Cleanup(cancel)
+
+	bingSvc := service.NewBingService(cfg.CacheDir())
+	faviconSvc := service.NewFaviconService(cfg.IconsDir()).SetAllowPrivateHosts(true)
+
+	router := api.NewRouter(api.Dependencies{
+		Config:    cfg,
+		Store:     st,
+		Auth:      authMgr,
+		Bing:      bingSvc,
+		Favicon:   faviconSvc,
+		Telemetry: hub,
+	})
+
+	return &testEnv{
+		router:  router,
+		store:   st,
+		hub:     hub,
+		bing:    bingSvc,
+		favicon: faviconSvc,
+		cfg:     cfg,
+		cancel:  cancel,
+	}
+}
+
+type envelopeRaw struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func doJSON(t *testing.T, r http.Handler, method, path string, body any, headers map[string]string) (*httptest.ResponseRecorder, envelopeRaw) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	var env envelopeRaw
+	if strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+	}
+	return rec, env
+}
+
+func TestAuthModesAndGuards(t *testing.T) {
+	// 1. Passwordless mode permits direct writes.
+	envOpen := setupTestEnv(t, "")
+	rec, env := doJSON(t, envOpen.router, http.MethodGet, "/api/v1/auth/status", nil, nil)
+	if rec.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("unexpected auth status: %d %s", rec.Code, rec.Body.String())
+	}
+	rec, _ = doJSON(t, envOpen.router, http.MethodPost, "/api/v1/todos", map[string]any{"content": "Open mode item"}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 in passwordless mode, got %d", rec.Code)
+	}
+
+	// 2. Password mode blocks writes & /nodes until login.
+	envAuth := setupTestEnv(t, "s3cr3t-pass")
+	rec, _ = doJSON(t, envAuth.router, http.MethodGet, "/api/v1/bookmarks", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected public read bookmarks 200, got %d", rec.Code)
+	}
+	rec, _ = doJSON(t, envAuth.router, http.MethodPost, "/api/v1/todos", map[string]any{"content": "Blocked"}, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated write, got %d", rec.Code)
+	}
+	rec, _ = doJSON(t, envAuth.router, http.MethodGet, "/api/v1/nodes", nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /nodes, got %d", rec.Code)
+	}
+
+	// Wrong password fails.
+	rec, _ = doJSON(t, envAuth.router, http.MethodPost, "/api/v1/auth/login", map[string]string{"password": "wrong"}, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong password, got %d", rec.Code)
+	}
+
+	// Correct password issues Bearer token + HttpOnly cookie.
+	loginRec, loginEnv := doJSON(t, envAuth.router, http.MethodPost, "/api/v1/auth/login", map[string]string{"password": "s3cr3t-pass"}, nil)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 login, got %d", loginRec.Code)
+	}
+	var loginData struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginEnv.Data, &loginData)
+	if loginData.Token == "" {
+		t.Fatalf("expected non-empty token")
+	}
+
+	// Bearer token unlocks write + node list.
+	authHdr := map[string]string{"Authorization": "Bearer " + loginData.Token}
+	rec, _ = doJSON(t, envAuth.router, http.MethodPost, "/api/v1/todos", map[string]any{"content": "Authorized"}, authHdr)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 with Bearer token, got %d", rec.Code)
+	}
+	rec, _ = doJSON(t, envAuth.router, http.MethodGet, "/api/v1/nodes", nil, authHdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 /nodes with Bearer token, got %d", rec.Code)
+	}
+
+	// HttpOnly Cookie also unlocks write.
+	var cookieHeader string
+	for _, ck := range loginRec.Result().Cookies() {
+		if ck.Name == auth.CookieName {
+			cookieHeader = ck.Name + "=" + ck.Value
+		}
+	}
+	if cookieHeader == "" {
+		t.Fatalf("expected %s cookie from login", auth.CookieName)
+	}
+	rec, _ = doJSON(t, envAuth.router, http.MethodPost, "/api/v1/todos", map[string]any{"content": "Cookie authorized"}, map[string]string{
+		"Cookie": cookieHeader,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 with auth cookie, got %d", rec.Code)
+	}
+}
+
+func TestBookmarksFolderReorderAndExportImport(t *testing.T) {
+	env := setupTestEnv(t, "")
+
+	// Create folder + link inside folder.
+	rec, folderEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/bookmarks", map[string]any{
+		"type":  "folder",
+		"title": "Design",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create folder failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var folder model.Bookmark
+	_ = json.Unmarshal(folderEnv.Data, &folder)
+
+	rec, linkEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/bookmarks", map[string]any{
+		"type":      "link",
+		"title":     "Linear",
+		"url":       "https://linear.app",
+		"parent_id": folder.ID,
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create child link failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var link model.Bookmark
+	_ = json.Unmarshal(linkEnv.Data, &link)
+
+	// Reorder moves link to root with sort_order 0.
+	rec, _ = doJSON(t, env.router, http.MethodPut, "/api/v1/bookmarks/reorder", map[string]any{
+		"items": []map[string]any{
+			{"id": link.ID, "parent_id": nil, "sort_order": 0},
+			{"id": folder.ID, "parent_id": nil, "sort_order": 1},
+		},
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reorder failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Self-parent cycle must be rejected with 400.
+	rec, _ = doJSON(t, env.router, http.MethodPut, "/api/v1/bookmarks/reorder", map[string]any{
+		"items": []map[string]any{
+			{"id": folder.ID, "parent_id": folder.ID, "sort_order": 0},
+		},
+	}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for circular folder reorder, got %d", rec.Code)
+	}
+
+	// Countdowns single-pin exclusivity.
+	rec, cd1Env := doJSON(t, env.router, http.MethodPost, "/api/v1/countdowns", map[string]any{
+		"title":       "Release 1.0",
+		"target_date": "2027-06-01",
+		"pinned":      true,
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create countdown failed: %d", rec.Code)
+	}
+	var cd1 model.Countdown
+	_ = json.Unmarshal(cd1Env.Data, &cd1)
+
+	rec, listEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/countdowns", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list countdowns failed: %d", rec.Code)
+	}
+	var cds []model.Countdown
+	_ = json.Unmarshal(listEnv.Data, &cds)
+	pinnedCount := 0
+	for _, c := range cds {
+		if c.Pinned {
+			pinnedCount++
+			if c.ID != cd1.ID {
+				t.Fatalf("expected newly pinned countdown %s to be active, got %s", cd1.ID, c.ID)
+			}
+		}
+	}
+	if pinnedCount != 1 {
+		t.Fatalf("expected exactly 1 pinned countdown, got %d", pinnedCount)
+	}
+
+	// Export -> modify -> Import round-trip.
+	rec, exportEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/export", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export failed: %d", rec.Code)
+	}
+	var bundle model.ExportBundle
+	if err := json.Unmarshal(exportEnv.Data, &bundle); err != nil {
+		t.Fatalf("decode export bundle: %v", err)
+	}
+	bundle.Config.Theme = "light"
+	bundle.Config.Wallpaper.Blur = 18
+
+	rec, importEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/import", bundle, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var imported model.ExportBundle
+	_ = json.Unmarshal(importEnv.Data, &imported)
+	if imported.Config.Theme != "light" || imported.Config.Wallpaper.Blur != 18 {
+		t.Fatalf("imported config mismatch: %+v", imported.Config)
+	}
+}
+
+// roundTripFunc adapts a function into an http.RoundTripper for socket-free HTTP mocking.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func httpResp(status int, contentType string, body []byte, req *http.Request) *http.Response {
+	hdr := make(http.Header)
+	if contentType != "" {
+		hdr.Set("Content-Type", contentType)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Status:     http.StatusText(status),
+		Header:     hdr,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+		Request:    req,
+	}
+}
+
+// pipeListener is an in-memory net.Listener using net.Pipe so full HTTP/1.1 + WebSocket
+// handshakes run without binding OS TCP sockets.
+type pipeListener struct {
+	ch     chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		ch:     make(chan net.Conn),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	clientConn, serverConn := net.Pipe()
+	select {
+	case l.ch <- serverConn:
+		return clientConn, nil
+	case <-l.closed:
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+		return nil, ctx.Err()
+	}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "inmem-pipe" }
+
+func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
+	env := setupTestEnv(t, "")
+
+	// 1. Mock Bing upstream via in-memory RoundTripper and assert 6h cache avoids duplicate requests.
+	var bingHits atomic.Int32
+	bingClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			bingHits.Add(1)
+			return httpResp(
+				http.StatusOK,
+				"application/json",
+				[]byte(`{"images":[{"startdate":"20261208","enddate":"20261209","url":"/th?id=OHR.Alpine_1920x1080.jpg","urlbase":"/th?id=OHR.Alpine","title":"Alpine Lake","copyright":"Alpine (© Bing)"}]}`),
+				req,
+			), nil
+		}),
+	}
+	env.bing.WithEndpoint("https://mock.bing.test/HPImageArchive.aspx").WithHTTPClient(bingClient)
+
+	rec, bingEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/bing/wallpapers", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bing proxy failed: %d %s", rec.Code, rec.Body.String())
+	}
+	// Second call must hit cache.
+	rec2, _ := doJSON(t, env.router, http.MethodGet, "/api/v1/bing/wallpapers", nil, nil)
+	if rec2.Code != http.StatusOK || bingHits.Load() != 1 {
+		t.Fatalf("expected 1 upstream bing call due to cache, got %d", bingHits.Load())
+	}
+	var bingData struct {
+		Items []model.BingWallpaper `json:"items"`
+	}
+	_ = json.Unmarshal(bingEnv.Data, &bingData)
+	if len(bingData.Items) != 1 || !strings.HasPrefix(bingData.Items[0].URL, "https://www.bing.com/") {
+		t.Fatalf("unexpected bing items: %+v", bingData.Items)
+	}
+
+	// 2. Upload valid PNG wallpaper + serve static + reject invalid MIME + delete.
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, _ := mw.CreateFormFile("file", "dawn.png")
+	_, _ = fw.Write(tinyPNG)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/wallpapers/upload", &mpBuf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec = httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 upload, got %d %s", rec.Code, rec.Body.String())
+	}
+	var upEnv envelopeRaw
+	_ = json.Unmarshal(rec.Body.Bytes(), &upEnv)
+	var wp model.Wallpaper
+	_ = json.Unmarshal(upEnv.Data, &wp)
+	if wp.ID == "" || !strings.HasPrefix(wp.URL, "/uploads/wallpapers/") {
+		t.Fatalf("unexpected wallpaper record: %+v", wp)
+	}
+
+	// Static file access works.
+	staticReq := httptest.NewRequest(http.MethodGet, wp.URL, nil)
+	staticRec := httptest.NewRecorder()
+	env.router.ServeHTTP(staticRec, staticReq)
+	if staticRec.Code != http.StatusOK || !bytes.Equal(staticRec.Body.Bytes(), tinyPNG) {
+		t.Fatalf("expected static wallpaper bytes 200, got %d", staticRec.Code)
+	}
+
+	// Spoofed text file rejected with 415.
+	var badBuf bytes.Buffer
+	badW := multipart.NewWriter(&badBuf)
+	bfw, _ := badW.CreateFormFile("file", "evil.png")
+	_, _ = bfw.Write([]byte("plain text not a png"))
+	_ = badW.Close()
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/wallpapers/upload", &badBuf)
+	badReq.Header.Set("Content-Type", badW.FormDataContentType())
+	badRec := httptest.NewRecorder()
+	env.router.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for non-image upload, got %d", badRec.Code)
+	}
+
+	// Delete wallpaper removes DB record and file.
+	rec, _ = doJSON(t, env.router, http.MethodDelete, "/api/v1/wallpapers/"+wp.ID, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete wallpaper failed: %d", rec.Code)
+	}
+
+	// 3. Favicon fetcher parses <link rel="icon"> and caches on disk.
+	var favHits atomic.Int32
+	env.favicon.WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "good.example.com" {
+				switch r.URL.Path {
+				case "", "/":
+					return httpResp(http.StatusOK, "text/html", []byte(`<html><head><link rel="icon" href="/assets/logo.png"></head></html>`), r), nil
+				case "/assets/logo.png":
+					favHits.Add(1)
+					return httpResp(http.StatusOK, "image/png", tinyPNG, r), nil
+				}
+			}
+			return httpResp(http.StatusNotFound, "text/plain", []byte("not found"), r), nil
+		}),
+	})
+
+	favReq := httptest.NewRequest(http.MethodGet, "/api/v1/favicon?url=https://good.example.com", nil)
+	favRec := httptest.NewRecorder()
+	env.router.ServeHTTP(favRec, favReq)
+	if favRec.Code != http.StatusOK || !bytes.Equal(favRec.Body.Bytes(), tinyPNG) {
+		t.Fatalf("expected favicon 200 PNG, got %d %s", favRec.Code, favRec.Body.String())
+	}
+	// Second request hits disk cache.
+	favRec2 := httptest.NewRecorder()
+	env.router.ServeHTTP(favRec2, favReq)
+	if favRec2.Code != http.StatusOK || favHits.Load() != 1 {
+		t.Fatalf("expected cached favicon (hits=1), got hits=%d", favHits.Load())
+	}
+
+	// Target with no favicon returns 404.
+	missingReq := httptest.NewRequest(http.MethodGet, "/api/v1/favicon?url=https://missing.example.com", nil)
+	missingRec := httptest.NewRecorder()
+	env.router.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing favicon, got %d", missingRec.Code)
+	}
+}
+
+func TestTelemetryHTTPAndWebSocketFlow(t *testing.T) {
+	env := setupTestEnv(t, "")
+
+	ln := newPipeListener()
+	srv := &http.Server{Handler: env.router}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+	pipeHTTPClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: ln.DialContext,
+		},
+	}
+
+	// 1. Register a node -> receive generated token.
+	rec, createEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/nodes", map[string]any{
+		"name":       "Edge-HK-01",
+		"group_name": "Asia",
+		"region":     "HK 香港",
+		"os":         "Debian 12",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create node failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var node model.Node
+	_ = json.Unmarshal(createEnv.Data, &node)
+	if node.ID == "" || len(node.Token) < 32 {
+		t.Fatalf("expected generated node token, got %+v", node)
+	}
+
+	// 2. Reject invalid token on HTTP report.
+	rec, _ = doJSON(t, env.router, http.MethodPost, "/api/v1/agent/report", model.MetricReport{CPUUsage: 10}, map[string]string{
+		"Authorization": "Bearer wrong-token",
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on invalid agent token, got %d", rec.Code)
+	}
+
+	// 3. Submit HTTP report with valid token.
+	rec, _ = doJSON(t, env.router, http.MethodPost, "/api/v1/agent/report", model.MetricReport{
+		CPUUsage:    42.3,
+		CPUCores:    4,
+		MemUsed:     4 * 1024 * 1024 * 1024,
+		MemTotal:    8 * 1024 * 1024 * 1024,
+		DiskUsed:    20 * 1024 * 1024 * 1024,
+		DiskTotal:   80 * 1024 * 1024 * 1024,
+		NetInSpeed:  10485760,
+		NetOutSpeed: 2097152,
+		Load1:       0.65,
+		Uptime:      86400,
+		LatencyMs:   29.5,
+	}, map[string]string{
+		"Authorization": "Bearer " + node.Token,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on agent report, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Push second metric over Agent WebSocket (/api/v1/agent/ws).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	agentConn, _, err := websocket.Dial(ctx, "ws://inmem/api/v1/agent/ws?token="+node.Token, &websocket.DialOptions{
+		HTTPClient: pipeHTTPClient,
+	})
+	if err != nil {
+		t.Fatalf("dial agent ws: %v", err)
+	}
+	payload, _ := json.Marshal(model.MetricReport{
+		CPUUsage:    55.0,
+		MemUsed:     4 * 1024 * 1024 * 1024,
+		MemTotal:    8 * 1024 * 1024 * 1024,
+		NetInSpeed:  12582912,
+		NetOutSpeed: 3145728,
+		LatencyMs:   31.0,
+	})
+	if err := agentConn.Write(ctx, websocket.MessageText, payload); err != nil {
+		t.Fatalf("write agent ws frame: %v", err)
+	}
+	_ = agentConn.Close(websocket.StatusNormalClosure, "done")
+
+	// Give the server a brief moment to ingest the WS frame.
+	time.Sleep(40 * time.Millisecond)
+
+	// 5. Frontend subscribes to /api/v1/ws/telemetry and receives live snapshot + history.
+	subConn, _, err := websocket.Dial(ctx, "ws://inmem/api/v1/ws/telemetry", &websocket.DialOptions{
+		HTTPClient: pipeHTTPClient,
+	})
+	if err != nil {
+		t.Fatalf("dial telemetry ws: %v", err)
+	}
+	defer func() { _ = subConn.Close(websocket.StatusNormalClosure, "bye") }()
+
+	_, msg, err := subConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read telemetry ws snapshot: %v", err)
+	}
+	var snap model.TelemetryBroadcast
+	if err := json.Unmarshal(msg, &snap); err != nil {
+		t.Fatalf("unmarshal telemetry broadcast: %v", err)
+	}
+	if snap.Type != "telemetry_snapshot" || snap.Summary.OnlineNodes != 1 || len(snap.Nodes) != 1 {
+		t.Fatalf("unexpected telemetry snapshot: %+v", snap)
+	}
+	if snap.Nodes[0].Latest == nil || snap.Nodes[0].Latest.CPUUsage != 55.0 || len(snap.Nodes[0].History) < 2 {
+		t.Fatalf("expected latest CPU 55.0 and >=2 history samples, got %+v", snap.Nodes[0])
+	}
+
+	// 6. Embedded SPA fallback serves HTML at root and 404 JSON on unknown API paths.
+	rootRec := httptest.NewRecorder()
+	env.router.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rootRec.Code != http.StatusOK || !strings.Contains(rootRec.Body.String(), "FocusGuide") {
+		t.Fatalf("expected embedded placeholder HTML at /, got %d", rootRec.Code)
+	}
+	notFoundRec, _ := doJSON(t, env.router, http.MethodGet, "/api/v1/nonexistent", nil, nil)
+	if notFoundRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 JSON on unknown api route, got %d", notFoundRec.Code)
+	}
+}

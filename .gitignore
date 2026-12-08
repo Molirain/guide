@@ -1,0 +1,37 @@
+# Runtime data (SQLite DB, cached icons, uploaded wallpapers, Bing cache)
+data/*
+!data/.gitkeep
+
+# Go binaries & build artifacts
+bin/
+focusguide
+focusguide.exe
+server/bin/
+server/*.exe
+server/focusguide
+server/focusguide-server
+agent/bin/
+agent/dist/
+agent/*.exe
+*.test
+*.out
+coverage.txt
+
+# Frontend build & dependencies
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Embedded frontend build artifacts (keep placeholder)
+server/webembed/dist/*
+!server/webembed/dist/index.html
+
+# Environment & IDE files
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
