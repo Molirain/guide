@@ -20,13 +20,14 @@ type WallpaperConfig struct {
 }
 
 type CardConfig struct {
-	IconSize     int  `json:"icon_size"`      // 40 - 88 px
-	BorderRadius int  `json:"border_radius"`  // 4 - 28 px
-	ShowSiteName bool `json:"show_site_name"`
-	Columns      int  `json:"columns"`        // 3 - 12
-	GridMaxWidth int  `json:"grid_max_width"` // 560 - 1360 px
-	GapX         int  `json:"gap_x"`          // 8 - 64 px
-	GapY         int  `json:"gap_y"`          // 8 - 64 px
+	IconSize        int  `json:"icon_size"`          // 40 - 88 px
+	BorderRadius    int  `json:"border_radius"`      // 4 - 28 px
+	ShowSiteName    bool `json:"show_site_name"`
+	Columns         int  `json:"columns"`            // 3 - 12
+	GridMaxWidth    int  `json:"grid_max_width"`     // legacy px field (kept for compatibility)
+	GridMaxWidthPct int  `json:"grid_max_width_pct"` // 50 - 100 vw
+	GapX            int  `json:"gap_x"`              // 8 - 96 px
+	GapY            int  `json:"gap_y"`              // 8 - 80 px
 }
 
 type SearchConfig struct {
@@ -84,13 +85,14 @@ func DefaultAppConfig() AppConfig {
 			Dim:            32,
 		},
 		Card: CardConfig{
-			IconSize:     64,
-			BorderRadius: 16,
-			ShowSiteName: true,
-			Columns:      6,
-			GridMaxWidth: 840,
-			GapX:         20,
-			GapY:         24,
+			IconSize:        64,
+			BorderRadius:    16,
+			ShowSiteName:    true,
+			Columns:         6,
+			GridMaxWidth:    1200,
+			GridMaxWidthPct: 94,
+			GapX:            28,
+			GapY:            26,
 		},
 		Search: SearchConfig{
 			DefaultEngine:      "bing",
@@ -229,10 +231,64 @@ type MetricReport struct {
 	DiskTotal   uint64  `json:"disk_total"`
 	NetInSpeed  uint64  `json:"net_in_speed"`  // bytes/s
 	NetOutSpeed uint64  `json:"net_out_speed"` // bytes/s
+	NetTotalIn  uint64  `json:"net_total_in,omitempty"`
+	NetTotalOut uint64  `json:"net_total_out,omitempty"`
 	Load1       float64 `json:"load_1"`
 	Uptime      uint64  `json:"uptime"`     // seconds
 	LatencyMs   float64 `json:"latency_ms"` // milliseconds
-	Timestamp   int64   `json:"timestamp"`  // unix seconds
+	OS          string  `json:"os,omitempty"`
+	Arch        string  `json:"arch,omitempty"`
+	Timestamp   int64   `json:"timestamp"` // unix seconds
+}
+
+// UptimeBucket represents one time slot in the red/amber/green uptime status bar.
+type UptimeBucket struct {
+	TS            int64   `json:"ts"`
+	EndTS         int64   `json:"end_ts"`
+	OnlinePct     float64 `json:"online_pct"` // -1 when no monitoring samples exist for this slot
+	AvgLatencyMs  float64 `json:"avg_latency_ms"`
+	OnlineTicks   int     `json:"online_ticks"`
+	ExpectedTicks int     `json:"expected_ticks"`
+}
+
+// TrafficSummary aggregates accumulated RX/TX bytes across today, current month, and 1-year total.
+type TrafficSummary struct {
+	TodayIn  uint64 `json:"today_in"`
+	TodayOut uint64 `json:"today_out"`
+	MonthIn  uint64 `json:"month_in"`
+	MonthOut uint64 `json:"month_out"`
+	TotalIn  uint64 `json:"total_in"`
+	TotalOut uint64 `json:"total_out"`
+}
+
+// MetricBucket is a persisted downsampled telemetry sample (1-min or 1-hour resolution).
+type MetricBucket struct {
+	NodeID          string  `json:"node_id,omitempty"`
+	TS              int64   `json:"ts"`
+	CPUAvg          float64 `json:"cpu_avg"`
+	CPUMax          float64 `json:"cpu_max"`
+	MemAvg          float64 `json:"mem_avg"`
+	DiskPct         float64 `json:"disk_pct"`
+	NetInAvg        uint64  `json:"net_in_avg"`
+	NetOutAvg       uint64  `json:"net_out_avg"`
+	NetInMax        uint64  `json:"net_in_max"`
+	NetOutMax       uint64  `json:"net_out_max"`
+	TrafficInBytes  uint64  `json:"traffic_in_bytes"`
+	TrafficOutBytes uint64  `json:"traffic_out_bytes"`
+	LatencyAvg      float64 `json:"latency_avg"`
+	OnlineTicks     int     `json:"online_ticks"`
+	ExpectedTicks   int     `json:"expected_ticks"`
+}
+
+// NodeMetricsResponse is returned by GET /api/v1/telemetry/nodes/:id/metrics.
+type NodeMetricsResponse struct {
+	NodeID        string         `json:"node_id"`
+	Range         string         `json:"range"`        // "realtime" | "1h" | "24h" | "7d" | "30d" | "1y"
+	UptimeRange   string         `json:"uptime_range"` // "24h" | "7d" | "30d" | "1y"
+	UptimePct     float64        `json:"uptime_pct"`   // -1 if no samples yet
+	Traffic       TrafficSummary `json:"traffic"`
+	UptimeBuckets []UptimeBucket `json:"uptime_buckets"`
+	Series        []MetricBucket `json:"series"`
 }
 
 // MetricHistoryPoint is a compact historical point sent to frontend sparklines/charts.
@@ -247,16 +303,21 @@ type MetricHistoryPoint struct {
 
 // NodeTelemetry represents a node's live status, latest sample, and recent ring-buffer history.
 type NodeTelemetry struct {
-	ID        string               `json:"id"`
-	Name      string               `json:"name"`
-	GroupName string               `json:"group_name"`
-	Region    string               `json:"region"`
-	OS        string               `json:"os"`
-	Status    string               `json:"status"` // "online" | "offline"
-	IsMock    bool                 `json:"is_mock,omitempty"`
-	LastSeen  int64                `json:"last_seen"`
-	Latest    *MetricReport        `json:"latest"`
-	History   []MetricHistoryPoint `json:"history"`
+	ID              string               `json:"id"`
+	Name            string               `json:"name"`
+	GroupName       string               `json:"group_name"`
+	Region          string               `json:"region"`
+	OS              string               `json:"os"`
+	Arch            string               `json:"arch,omitempty"`
+	Status          string               `json:"status"` // "online" | "offline"
+	IsMock          bool                 `json:"is_mock,omitempty"`
+	LastSeen        int64                `json:"last_seen"`
+	Latest          *MetricReport        `json:"latest"`
+	History         []MetricHistoryPoint `json:"history"`
+	TrafficTotalIn  uint64               `json:"traffic_total_in"`
+	TrafficTotalOut uint64               `json:"traffic_total_out"`
+	Uptime24hPct    float64              `json:"uptime_24h_pct"`
+	Uptime24h       []UptimeBucket       `json:"uptime_24h,omitempty"`
 }
 
 // TelemetrySummary aggregates fleet-wide metrics for the top status bar capsule.

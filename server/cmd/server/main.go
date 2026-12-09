@@ -42,7 +42,7 @@ func main() {
 		log.Fatalf("failed to initialize auth manager: %v", err)
 	}
 
-	hub := telemetry.NewHub()
+	hub := telemetry.NewHub().WithPersistence(st, cfg.TelemetryRetentionDays)
 
 	// Load existing registered probe nodes into telemetry hub on startup.
 	if existingNodes, err := st.ListNodes(context.Background()); err != nil {
@@ -51,6 +51,7 @@ func main() {
 		for _, n := range existingNodes {
 			hub.SyncNode(n, false)
 		}
+		hub.RefreshPersistedSummaries(context.Background())
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

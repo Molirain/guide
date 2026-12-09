@@ -575,6 +575,71 @@ function renderFlagGraphic(iso: string): ReactNode {
   }
 }
 
+const ISO_DEFAULT_LABEL: Record<string, string> = {
+  CN: '中国',
+  HK: '香港',
+  TW: '台湾',
+  MO: '澳门',
+  JP: '日本',
+  SG: '新加坡',
+  KR: '韩国',
+  IN: '印度',
+  MY: '马来西亚',
+  VN: '越南',
+  TH: '泰国',
+  ID: '印尼',
+  AU: '澳大利亚',
+  US: '美国',
+  CA: '加拿大',
+  BR: '巴西',
+  DE: '德国',
+  GB: '英国',
+  FR: '法国',
+  NL: '荷兰',
+  RU: '俄罗斯',
+  FI: '芬兰',
+  SE: '瑞典',
+  NO: '挪威',
+  CH: '瑞士',
+  IE: '爱尔兰',
+  IT: '意大利',
+  ES: '西班牙',
+  PL: '波兰',
+  LU: '卢森堡',
+  AT: '奥地利',
+  BE: '比利时',
+  TR: '土耳其',
+  UA: '乌克兰',
+  AE: '阿联酋',
+  ZA: '南非',
+};
+
+/**
+ * Strips redundant leading ISO code / flag emoji (e.g. "CN 北京" -> "北京", "JP-东京" -> "东京")
+ * since the crisp SVG flag already represents the country/region.
+ */
+export function formatRegionDisplay(region: string): string {
+  const trimmed = region.trim();
+  if (!trimmed) return '';
+  const iso = resolveRegionISO(trimmed);
+  if (!iso) return trimmed;
+
+  // Strip regional indicator flag emojis first
+  let cleaned = trimmed.replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, '').trim();
+
+  // Strip leading matching ISO code (including UK -> GB alias) and separators
+  const codes = iso === 'GB' ? ['GB', 'UK'] : [iso];
+  for (const code of codes) {
+    const re = new RegExp(`^${code}(?:[\\s\\-_/·,|]+|$)`, 'i');
+    if (re.test(cleaned)) {
+      cleaned = cleaned.replace(re, '').trim();
+      break;
+    }
+  }
+
+  return cleaned || ISO_DEFAULT_LABEL[iso] || iso;
+}
+
 export function RegionFlag({ region, className = 'w-[18px] h-[12px]' }: { region: string; className?: string }) {
   const iso = resolveRegionISO(region);
   if (!iso) {

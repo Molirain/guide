@@ -6,9 +6,12 @@ import type {
   BookmarkReorderItem,
   Countdown,
   ExportBundle,
+  MetricsRange,
+  NodeMetricsResponse,
   ProbeNode,
   TelemetryBroadcast,
   Todo,
+  UptimeRange,
   Wallpaper,
 } from '@/types';
 
@@ -199,4 +202,8 @@ export const api = {
       method: 'DELETE',
     }),
   getTelemetrySnapshot: () => request<TelemetryBroadcast>('/telemetry/snapshot'),
+  getNodeMetrics: (id: string, range: MetricsRange = '24h', uptimeRange: UptimeRange = '24h') => {
+    const qs = new URLSearchParams({ range, uptime_range: uptimeRange });
+    return request<NodeMetricsResponse>(`/telemetry/nodes/${encodeURIComponent(id)}/metrics?${qs.toString()}`);
+  },
 };

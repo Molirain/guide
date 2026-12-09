@@ -94,6 +94,7 @@ docker compose pull && docker compose up -d
 | `AUTH_SECRET` | 自动生成于 `data/.auth_secret` | 鉴权 Token 签名密钥 |
 | `CORS_ORIGINS` | `*` | 允许跨域来源（逗号分隔） |
 | `MAX_UPLOAD_MB` | `15` | 自定义壁纸上传体积上限（MB） |
+| `TELEMETRY_RETENTION_DAYS` | `365` | 监控历史数据保留天数（默认 1 年，单节点约 1.1 MB/年） |
 | `ENABLE_MOCK_NODES` | `false` | 开启 3 台模拟探针节点（生产环境建议保持 `false`） |
 | `GIN_MODE` | `debug`（容器内为 `release`） | 生产推荐 `release` |
 | `PUID` / `PGID` | `10001`（仅 Docker） | 容器启动自动修正 `/app/data` 归属后降权运行，无需宿主机手动 `chown` |

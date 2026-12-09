@@ -9,15 +9,16 @@ import (
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Host            string
-	Port            string
-	DataDir         string
-	AdminPassword   string
-	AuthSecret      string
-	CORSOrigins     []string
-	EnableMockNodes bool
-	MaxUploadMB     int64
-	GinMode         string
+	Host                   string
+	Port                   string
+	DataDir                string
+	AdminPassword          string
+	AuthSecret             string
+	CORSOrigins            []string
+	EnableMockNodes        bool
+	MaxUploadMB            int64
+	TelemetryRetentionDays int
+	GinMode                string
 }
 
 // Load parses environment variables and returns a validated Config.
@@ -34,6 +35,13 @@ func Load() *Config {
 	if v := strings.TrimSpace(os.Getenv("MAX_UPLOAD_MB")); v != "" {
 		if parsed, err := strconv.ParseInt(v, 10, 64); err == nil && parsed > 0 && parsed <= 100 {
 			maxUploadMB = parsed
+		}
+	}
+
+	retentionDays := 365
+	if v := strings.TrimSpace(os.Getenv("TELEMETRY_RETENTION_DAYS")); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed >= 7 && parsed <= 3650 {
+			retentionDays = parsed
 		}
 	}
 
@@ -57,9 +65,10 @@ func Load() *Config {
 		AdminPassword:   adminPassword,
 		AuthSecret:      authSecret,
 		CORSOrigins:     corsOrigins,
-		EnableMockNodes: enableMock,
-		MaxUploadMB:     maxUploadMB,
-		GinMode:         ginMode,
+		EnableMockNodes:        enableMock,
+		MaxUploadMB:            maxUploadMB,
+		TelemetryRetentionDays: retentionDays,
+		GinMode:                ginMode,
 	}
 }
 

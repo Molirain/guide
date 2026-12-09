@@ -48,6 +48,8 @@ type MetricReport struct {
 	DiskTotal   uint64  `json:"disk_total"`
 	NetInSpeed  uint64  `json:"net_in_speed"`
 	NetOutSpeed uint64  `json:"net_out_speed"`
+	NetTotalIn  uint64  `json:"net_total_in,omitempty"`
+	NetTotalOut uint64  `json:"net_total_out,omitempty"`
 	Load1       float64 `json:"load_1"`
 	Uptime      uint64  `json:"uptime"`
 	LatencyMs   float64 `json:"latency_ms"`
@@ -198,6 +200,8 @@ func (c *collector) sample() MetricReport {
 		DiskTotal:   diskTotal,
 		NetInSpeed:  inSpeed,
 		NetOutSpeed: outSpeed,
+		NetTotalIn:  recv,
+		NetTotalOut: sent,
 		Load1:       load1,
 		Uptime:      uptime,
 		LatencyMs:   round1(latency),

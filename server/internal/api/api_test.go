@@ -75,7 +75,7 @@ func setupTestEnv(t *testing.T, adminPassword string) *testEnv {
 		t.Fatalf("init auth: %v", err)
 	}
 
-	hub := telemetry.NewHub()
+	hub := telemetry.NewHub().WithPersistence(st, 365)
 	hub.SetBroadcastInterval(50 * time.Millisecond)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -623,7 +623,7 @@ func TestTelemetryHTTPAndWebSocketFlow(t *testing.T) {
 		t.Fatalf("expected 401 on invalid agent token, got %d", rec.Code)
 	}
 
-	// 3. Submit HTTP report with valid token.
+	// 3. Submit HTTP reports with cumulative counters (including reboot reset) + flush to SQLite.
 	rec, _ = doJSON(t, env.router, http.MethodPost, "/api/v1/agent/report", model.MetricReport{
 		CPUUsage:    42.3,
 		CPUCores:    4,
@@ -633,14 +633,69 @@ func TestTelemetryHTTPAndWebSocketFlow(t *testing.T) {
 		DiskTotal:   80 * 1024 * 1024 * 1024,
 		NetInSpeed:  10485760,
 		NetOutSpeed: 2097152,
+		NetTotalIn:  1000000,
+		NetTotalOut: 500000,
 		Load1:       0.65,
 		Uptime:      86400,
 		LatencyMs:   29.5,
+		OS:          "Debian 12",
+		Arch:        "amd64",
 	}, map[string]string{
 		"Authorization": "Bearer " + node.Token,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on agent report, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Second report adds +250000 in / +120000 out; then update node group/region via PUT /nodes/:id.
+	rec, _ = doJSON(t, env.router, http.MethodPost, "/api/v1/agent/report", model.MetricReport{
+		CPUUsage:    44.0,
+		MemUsed:     4 * 1024 * 1024 * 1024,
+		MemTotal:    8 * 1024 * 1024 * 1024,
+		NetInSpeed:  11000000,
+		NetOutSpeed: 2200000,
+		NetTotalIn:  1250000,
+		NetTotalOut: 620000,
+		LatencyMs:   30.0,
+	}, map[string]string{
+		"Authorization": "Bearer " + node.Token,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on second agent report, got %d", rec.Code)
+	}
+
+	rec, updEnv := doJSON(t, env.router, http.MethodPut, "/api/v1/nodes/"+node.ID, map[string]any{
+		"group_name": "Core",
+		"region":     "CN 北京",
+		"os":         "Ubuntu 24.04",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update node failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var updatedNode model.Node
+	_ = json.Unmarshal(updEnv.Data, &updatedNode)
+	if updatedNode.GroupName != "Core" || updatedNode.Region != "CN 北京" || updatedNode.OS != "Ubuntu 24.04" {
+		t.Fatalf("unexpected updated node: %+v", updatedNode)
+	}
+
+	// Flush accumulated metrics to SQLite and query /telemetry/nodes/:id/metrics.
+	if err := env.hub.FlushMetrics(context.Background()); err != nil {
+		t.Fatalf("FlushMetrics failed: %v", err)
+	}
+	metricsRec, metricsEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/telemetry/nodes/"+node.ID+"/metrics?range=24h&uptime_range=24h", nil, nil)
+	if metricsRec.Code != http.StatusOK {
+		t.Fatalf("node metrics failed: %d %s", metricsRec.Code, metricsRec.Body.String())
+	}
+	var metricsResp model.NodeMetricsResponse
+	if err := json.Unmarshal(metricsEnv.Data, &metricsResp); err != nil {
+		t.Fatalf("unmarshal node metrics: %v", err)
+	}
+	if metricsResp.Traffic.TotalIn != 250000 || metricsResp.Traffic.TotalOut != 120000 {
+		t.Fatalf("expected traffic delta 250000/120000, got %+v", metricsResp.Traffic)
+	}
+	if len(metricsResp.UptimeBuckets) != 24 || len(metricsResp.Series) == 0 || metricsResp.UptimePct <= 0 {
+		t.Fatalf("unexpected metrics response: buckets=%d series=%d uptime=%.1f",
+			len(metricsResp.UptimeBuckets), len(metricsResp.Series), metricsResp.UptimePct)
 	}
 
 	// 4. Push second metric over Agent WebSocket (/api/v1/agent/ws).

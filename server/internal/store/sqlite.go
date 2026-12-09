@@ -140,6 +140,44 @@ func (s *Store) migrate(ctx context.Context) error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_nodes_token ON nodes(token);`,
+		`CREATE TABLE IF NOT EXISTS node_metrics_min (
+			node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+			bucket_ts INTEGER NOT NULL,
+			cpu_avg REAL NOT NULL DEFAULT 0,
+			cpu_max REAL NOT NULL DEFAULT 0,
+			mem_avg REAL NOT NULL DEFAULT 0,
+			disk_pct REAL NOT NULL DEFAULT 0,
+			net_in_avg INTEGER NOT NULL DEFAULT 0,
+			net_out_avg INTEGER NOT NULL DEFAULT 0,
+			net_in_max INTEGER NOT NULL DEFAULT 0,
+			net_out_max INTEGER NOT NULL DEFAULT 0,
+			traffic_in_bytes INTEGER NOT NULL DEFAULT 0,
+			traffic_out_bytes INTEGER NOT NULL DEFAULT 0,
+			latency_avg REAL NOT NULL DEFAULT 0,
+			online_ticks INTEGER NOT NULL DEFAULT 0,
+			expected_ticks INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (node_id, bucket_ts)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_metrics_min_ts ON node_metrics_min(bucket_ts);`,
+		`CREATE TABLE IF NOT EXISTS node_metrics_hour (
+			node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+			bucket_ts INTEGER NOT NULL,
+			cpu_avg REAL NOT NULL DEFAULT 0,
+			cpu_max REAL NOT NULL DEFAULT 0,
+			mem_avg REAL NOT NULL DEFAULT 0,
+			disk_pct REAL NOT NULL DEFAULT 0,
+			net_in_avg INTEGER NOT NULL DEFAULT 0,
+			net_out_avg INTEGER NOT NULL DEFAULT 0,
+			net_in_max INTEGER NOT NULL DEFAULT 0,
+			net_out_max INTEGER NOT NULL DEFAULT 0,
+			traffic_in_bytes INTEGER NOT NULL DEFAULT 0,
+			traffic_out_bytes INTEGER NOT NULL DEFAULT 0,
+			latency_avg REAL NOT NULL DEFAULT 0,
+			online_ticks INTEGER NOT NULL DEFAULT 0,
+			expected_ticks INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (node_id, bucket_ts)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_metrics_hour_ts ON node_metrics_hour(bucket_ts);`,
 	}
 
 	for _, stmt := range stmts {

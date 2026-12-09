@@ -29,9 +29,10 @@ export interface CardConfig {
   border_radius: number; // 4 - 28 px
   show_site_name: boolean;
   columns: number; // 3 - 12
-  grid_max_width: number; // 560 - 1360 px
-  gap_x: number; // 8 - 64 px
-  gap_y: number; // 8 - 64 px
+  grid_max_width?: number; // legacy px
+  grid_max_width_pct: number; // 50 - 100 vw
+  gap_x: number; // 8 - 96 px
+  gap_y: number; // 8 - 80 px
 }
 
 export interface SearchConfig {
@@ -169,10 +170,62 @@ export interface MetricReport {
   disk_total: number;
   net_in_speed: number;
   net_out_speed: number;
+  net_total_in?: number;
+  net_total_out?: number;
   load_1: number;
   uptime: number;
   latency_ms: number;
+  os?: string;
+  arch?: string;
   timestamp: number;
+}
+
+export interface UptimeBucket {
+  ts: number;
+  end_ts: number;
+  online_pct: number; // -1 means no data collected in this slot
+  avg_latency_ms: number;
+  online_ticks: number;
+  expected_ticks: number;
+}
+
+export interface TrafficSummary {
+  today_in: number;
+  today_out: number;
+  month_in: number;
+  month_out: number;
+  total_in: number;
+  total_out: number;
+}
+
+export interface MetricBucket {
+  ts: number;
+  cpu_avg: number;
+  cpu_max: number;
+  mem_avg: number;
+  disk_pct: number;
+  net_in_avg: number;
+  net_out_avg: number;
+  net_in_max: number;
+  net_out_max: number;
+  traffic_in_bytes: number;
+  traffic_out_bytes: number;
+  latency_avg: number;
+  online_ticks: number;
+  expected_ticks: number;
+}
+
+export type MetricsRange = 'realtime' | '1h' | '24h' | '7d' | '30d' | '1y';
+export type UptimeRange = '24h' | '7d' | '30d' | '1y';
+
+export interface NodeMetricsResponse {
+  node_id: string;
+  range: MetricsRange;
+  uptime_range: UptimeRange;
+  uptime_pct: number;
+  traffic: TrafficSummary;
+  uptime_buckets: UptimeBucket[];
+  series: MetricBucket[];
 }
 
 export interface MetricHistoryPoint {
@@ -190,11 +243,16 @@ export interface NodeTelemetry {
   group_name: string;
   region: string;
   os: string;
+  arch?: string;
   status: 'online' | 'offline';
   is_mock?: boolean;
   last_seen: number;
   latest: MetricReport | null;
   history: MetricHistoryPoint[];
+  traffic_total_in: number;
+  traffic_total_out: number;
+  uptime_24h_pct: number;
+  uptime_24h?: UptimeBucket[];
 }
 
 export interface TelemetrySummary {
@@ -238,9 +296,10 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     border_radius: 16,
     show_site_name: true,
     columns: 6,
-    grid_max_width: 840,
-    gap_x: 20,
-    gap_y: 24,
+    grid_max_width: 1200,
+    grid_max_width_pct: 94,
+    gap_x: 28,
+    gap_y: 26,
   },
   search: {
     default_engine: 'bing',

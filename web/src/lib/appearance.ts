@@ -33,9 +33,10 @@ export function applyAppearanceConfig(cfg: AppConfig): void {
   root.style.setProperty('--fg-card-radius', `${cfg.card.border_radius}px`);
   root.style.setProperty('--fg-show-site-name', cfg.card.show_site_name ? 'block' : 'none');
   root.style.setProperty('--fg-grid-cols', String(cfg.card.columns || 6));
-  root.style.setProperty('--fg-grid-max-width', `${cfg.card.grid_max_width || 840}px`);
-  root.style.setProperty('--fg-grid-gap-x', `${cfg.card.gap_x ?? 20}px`);
-  root.style.setProperty('--fg-grid-gap-y', `${cfg.card.gap_y ?? 24}px`);
+  const widthPct = Math.max(50, Math.min(100, cfg.card.grid_max_width_pct || 94));
+  root.style.setProperty('--fg-grid-max-width', `${widthPct}vw`);
+  root.style.setProperty('--fg-grid-gap-x', `${cfg.card.gap_x ?? 28}px`);
+  root.style.setProperty('--fg-grid-gap-y', `${cfg.card.gap_y ?? 26}px`);
 }
 
 export function attachSystemThemeListener(): () => void {

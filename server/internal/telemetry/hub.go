@@ -3,8 +3,10 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +17,8 @@ const (
 	DefaultRingCapacity      = 60
 	DefaultOfflineTimeout    = 15 * time.Second
 	DefaultBroadcastInterval = 2 * time.Second
+	DefaultFlushInterval     = 60 * time.Second
+	DefaultRetentionDays     = 365
 )
 
 type nodeState struct {
@@ -22,6 +26,23 @@ type nodeState struct {
 	isMock   bool
 	lastSeen time.Time
 	ring     *RingBuffer[model.MetricReport]
+
+	// Detected runtime info from agent reports
+	detectedOS   string
+	detectedArch string
+
+	// Live per-minute persistence accumulator + reboot-safe traffic baseline
+	curMin         minuteAccumulator
+	hasPrevTotal   bool
+	prevTotalIn    uint64
+	prevTotalOut   uint64
+	prevReportTime time.Time
+
+	// Cached card summaries hydrated from SQLite and updated on every minute flush
+	persistedTotalIn  uint64
+	persistedTotalOut uint64
+	uptime24hPct      float64
+	uptime24h         []model.UptimeBucket
 }
 
 // Subscriber receives marshaled TelemetryBroadcast frames.
@@ -29,14 +50,18 @@ type Subscriber struct {
 	C chan []byte
 }
 
-// Hub maintains real-time node telemetry in memory and broadcasts snapshots to WebSocket subscribers.
+// Hub maintains real-time node telemetry in memory, persists 1-year downsampled history to SQLite,
+// and broadcasts snapshots to WebSocket subscribers.
 type Hub struct {
 	mu                sync.RWMutex
 	nodes             map[string]*nodeState
 	subscribers       map[*Subscriber]struct{}
 	offlineTimeout    time.Duration
 	broadcastInterval time.Duration
+	flushInterval     time.Duration
+	retentionDays     int
 	ringCapacity      int
+	persistence       MetricsPersistence
 }
 
 // NewHub creates a telemetry Hub with standard 60-sample ring buffers, 15s offline detection, and 2s broadcast cadence.
@@ -46,8 +71,24 @@ func NewHub() *Hub {
 		subscribers:       make(map[*Subscriber]struct{}),
 		offlineTimeout:    DefaultOfflineTimeout,
 		broadcastInterval: DefaultBroadcastInterval,
+		flushInterval:     DefaultFlushInterval,
+		retentionDays:     DefaultRetentionDays,
 		ringCapacity:      DefaultRingCapacity,
 	}
+}
+
+// WithPersistence attaches a SQLite store for 1-year metric archiving, cumulative traffic, and uptime bars.
+func (h *Hub) WithPersistence(p MetricsPersistence, retentionDays int) *Hub {
+	h.mu.Lock()
+	h.persistence = p
+	if retentionDays > 0 {
+		h.retentionDays = retentionDays
+	}
+	h.mu.Unlock()
+	if p != nil {
+		h.RefreshPersistedSummaries(context.Background())
+	}
+	return h
 }
 
 // SetOfflineTimeout overrides the heartbeat expiry threshold (useful for unit tests).
@@ -71,20 +112,27 @@ func (h *Hub) SetBroadcastInterval(d time.Duration) {
 // SyncNode inserts or updates node metadata without resetting its existing metric buffer.
 func (h *Hub) SyncNode(n model.Node, isMock bool) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
 	sanitized := n
 	sanitized.Token = "" // Never retain raw agent token in public telemetry state.
 
 	if existing, ok := h.nodes[n.ID]; ok {
 		existing.meta = sanitized
 		existing.isMock = isMock
+		h.mu.Unlock()
 		return
 	}
-	h.nodes[n.ID] = &nodeState{
-		meta:   sanitized,
-		isMock: isMock,
-		ring:   NewRingBuffer[model.MetricReport](h.ringCapacity),
+	st := &nodeState{
+		meta:         sanitized,
+		isMock:       isMock,
+		ring:         NewRingBuffer[model.MetricReport](h.ringCapacity),
+		uptime24hPct: -1,
+	}
+	h.nodes[n.ID] = st
+	p := h.persistence
+	h.mu.Unlock()
+
+	if p != nil && !isMock {
+		h.refreshNodeSummary(context.Background(), p, n.ID)
 	}
 }
 
@@ -113,8 +161,42 @@ func (h *Hub) RecordReport(nodeID string, report model.MetricReport) {
 	h.mu.Lock()
 	state, ok := h.nodes[nodeID]
 	if ok {
+		// Compute reboot-safe network byte deltas (preferring true cumulative counters when agent sends them).
+		var deltaIn, deltaOut uint64
+		if report.NetTotalIn > 0 || report.NetTotalOut > 0 {
+			if state.hasPrevTotal {
+				if report.NetTotalIn >= state.prevTotalIn {
+					deltaIn = report.NetTotalIn - state.prevTotalIn
+				} else {
+					deltaIn = report.NetTotalIn // counter reset after reboot
+				}
+				if report.NetTotalOut >= state.prevTotalOut {
+					deltaOut = report.NetTotalOut - state.prevTotalOut
+				} else {
+					deltaOut = report.NetTotalOut
+				}
+			}
+			state.prevTotalIn = report.NetTotalIn
+			state.prevTotalOut = report.NetTotalOut
+			state.hasPrevTotal = true
+		} else if !state.prevReportTime.IsZero() {
+			dt := now.Sub(state.prevReportTime).Seconds()
+			if dt > 0 && dt <= 30 {
+				deltaIn = uint64(float64(report.NetInSpeed) * dt)
+				deltaOut = uint64(float64(report.NetOutSpeed) * dt)
+			}
+		}
+
+		state.prevReportTime = now
 		state.lastSeen = now
+		if strings.TrimSpace(report.OS) != "" {
+			state.detectedOS = strings.TrimSpace(report.OS)
+		}
+		if strings.TrimSpace(report.Arch) != "" {
+			state.detectedArch = strings.TrimSpace(report.Arch)
+		}
 		state.ring.Push(report)
+		state.curMin.add(report, deltaIn, deltaOut)
 	}
 	h.mu.Unlock()
 }
@@ -141,6 +223,250 @@ func (h *Hub) IsNodeOnline(nodeID string) bool {
 		return false
 	}
 	return time.Since(st.lastSeen) <= h.offlineTimeout
+}
+
+// FlushMetrics persists the current minute's aggregated samples & online ticks into SQLite
+// (both node_metrics_min and node_metrics_hour) and refreshes cached 24h status bars and traffic totals.
+func (h *Hub) FlushMetrics(ctx context.Context) error {
+	h.mu.Lock()
+	p := h.persistence
+	if p == nil {
+		h.mu.Unlock()
+		return nil
+	}
+
+	now := time.Now()
+	bucketTS := (now.Unix() / 60) * 60
+	offlineTimeout := h.offlineTimeout
+
+	batch := make([]model.MetricBucket, 0, len(h.nodes))
+	nodeIDs := make([]string, 0, len(h.nodes))
+	for id, st := range h.nodes {
+		if st.isMock {
+			continue
+		}
+		wasOnline := !st.lastSeen.IsZero() && now.Sub(st.lastSeen) <= offlineTimeout
+		bucket := st.curMin.toBucket(id, bucketTS, wasOnline)
+		st.curMin = minuteAccumulator{} // reset for next minute
+		batch = append(batch, bucket)
+		nodeIDs = append(nodeIDs, id)
+	}
+	h.mu.Unlock()
+
+	if len(batch) == 0 {
+		return nil
+	}
+	if err := p.UpsertMinuteAndHourMetrics(ctx, batch); err != nil {
+		return err
+	}
+
+	for _, id := range nodeIDs {
+		h.refreshNodeSummary(ctx, p, id)
+	}
+	return nil
+}
+
+// RefreshPersistedSummaries hydrates cached traffic totals and 24h uptime bars for all registered nodes.
+func (h *Hub) RefreshPersistedSummaries(ctx context.Context) {
+	h.mu.RLock()
+	p := h.persistence
+	ids := make([]string, 0, len(h.nodes))
+	for id, st := range h.nodes {
+		if !st.isMock {
+			ids = append(ids, id)
+		}
+	}
+	h.mu.RUnlock()
+
+	if p == nil {
+		return
+	}
+	totals, err := p.GetAllTrafficTotals(ctx)
+	if err == nil {
+		h.mu.Lock()
+		for id, pair := range totals {
+			if st, ok := h.nodes[id]; ok {
+				st.persistedTotalIn = pair[0]
+				st.persistedTotalOut = pair[1]
+			}
+		}
+		h.mu.Unlock()
+	}
+
+	for _, id := range ids {
+		h.refreshNodeSummary(ctx, p, id)
+	}
+}
+
+func (h *Hub) refreshNodeSummary(ctx context.Context, p MetricsPersistence, nodeID string) {
+	now := time.Now()
+	since24h := now.Add(-25 * time.Hour).Unix()
+	hours, err := p.QueryHourMetrics(ctx, nodeID, since24h)
+	if err != nil {
+		return
+	}
+	traffic, trafficErr := p.GetTrafficSummary(ctx, nodeID, now)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st, ok := h.nodes[nodeID]
+	if !ok {
+		return
+	}
+	online := !st.lastSeen.IsZero() && now.Sub(st.lastSeen) <= h.offlineTimeout
+	bars, pct := buildUptimeBuckets(hours, now, "24h", online)
+	st.uptime24h = bars
+	st.uptime24hPct = pct
+	if trafficErr == nil {
+		st.persistedTotalIn = traffic.TotalIn
+		st.persistedTotalOut = traffic.TotalOut
+	}
+}
+
+// GetNodeMetrics returns historical series, multi-period traffic, and uptime status bars for a node detail view.
+func (h *Hub) GetNodeMetrics(ctx context.Context, nodeID, rangeName, uptimeRange string) (model.NodeMetricsResponse, bool, error) {
+	switch rangeName {
+	case "realtime", "1h", "24h", "7d", "30d", "1y":
+	default:
+		rangeName = "24h"
+	}
+	switch uptimeRange {
+	case "24h", "7d", "30d", "1y":
+	default:
+		uptimeRange = "24h"
+	}
+
+	now := time.Now()
+
+	h.mu.RLock()
+	st, exists := h.nodes[nodeID]
+	if !exists {
+		h.mu.RUnlock()
+		return model.NodeMetricsResponse{}, false, nil
+	}
+	if st.isMock {
+		resp := buildMockMetricsResponse(st, rangeName, uptimeRange, now)
+		h.mu.RUnlock()
+		return resp, true, nil
+	}
+	p := h.persistence
+	online := !st.lastSeen.IsZero() && now.Sub(st.lastSeen) <= h.offlineTimeout
+	ringSnap := st.ring.Snapshot()
+	curAcc := st.curMin
+	h.mu.RUnlock()
+
+	if p == nil {
+		bars, pct := buildUptimeBuckets(nil, now, uptimeRange, online)
+		return model.NodeMetricsResponse{
+			NodeID:        nodeID,
+			Range:         rangeName,
+			UptimeRange:   uptimeRange,
+			UptimePct:     pct,
+			Traffic: model.TrafficSummary{
+				TodayIn:  curAcc.trafficInDelta,
+				TodayOut: curAcc.trafficOutDelta,
+				MonthIn:  curAcc.trafficInDelta,
+				MonthOut: curAcc.trafficOutDelta,
+				TotalIn:  curAcc.trafficInDelta,
+				TotalOut: curAcc.trafficOutDelta,
+			},
+			UptimeBuckets: bars,
+			Series:        ringToBuckets(ringSnap),
+		}, true, nil
+	}
+
+	// 1. Traffic totals (persisted + unflushed current-minute delta)
+	traffic, err := p.GetTrafficSummary(ctx, nodeID, now)
+	if err != nil {
+		return model.NodeMetricsResponse{}, true, err
+	}
+	traffic.TodayIn += curAcc.trafficInDelta
+	traffic.TodayOut += curAcc.trafficOutDelta
+	traffic.MonthIn += curAcc.trafficInDelta
+	traffic.MonthOut += curAcc.trafficOutDelta
+	traffic.TotalIn += curAcc.trafficInDelta
+	traffic.TotalOut += curAcc.trafficOutDelta
+
+	// 2. Uptime status bar buckets
+	var uptimeSince int64
+	switch uptimeRange {
+	case "7d":
+		uptimeSince = now.AddDate(0, 0, -8).Unix()
+	case "30d":
+		uptimeSince = now.AddDate(0, 0, -31).Unix()
+	case "1y":
+		uptimeSince = now.AddDate(0, 0, -366).Unix()
+	default:
+		uptimeSince = now.Add(-25 * time.Hour).Unix()
+	}
+	uptimeHours, err := p.QueryHourMetrics(ctx, nodeID, uptimeSince)
+	if err != nil {
+		return model.NodeMetricsResponse{}, true, err
+	}
+	uptimeBuckets, uptimePct := buildUptimeBuckets(uptimeHours, now, uptimeRange, online)
+
+	// 3. Chart series for requested range
+	var series []model.MetricBucket
+	switch rangeName {
+	case "realtime":
+		series = ringToBuckets(ringSnap)
+	case "1h":
+		mins, qErr := p.QueryMinuteMetrics(ctx, nodeID, now.Add(-65*time.Minute).Unix())
+		if qErr != nil {
+			return model.NodeMetricsResponse{}, true, qErr
+		}
+		series = mins
+	case "24h":
+		mins, qErr := p.QueryMinuteMetrics(ctx, nodeID, now.Add(-24*time.Hour).Unix())
+		if qErr != nil {
+			return model.NodeMetricsResponse{}, true, qErr
+		}
+		if len(mins) > 0 {
+			series = downsampleSeries(mins, 144)
+		} else {
+			hrs, hErr := p.QueryHourMetrics(ctx, nodeID, now.Add(-24*time.Hour).Unix())
+			if hErr != nil {
+				return model.NodeMetricsResponse{}, true, hErr
+			}
+			series = hrs
+		}
+	case "7d":
+		hrs, qErr := p.QueryHourMetrics(ctx, nodeID, now.AddDate(0, 0, -7).Unix())
+		if qErr != nil {
+			return model.NodeMetricsResponse{}, true, qErr
+		}
+		series = downsampleSeries(hrs, 168)
+	case "30d":
+		hrs, qErr := p.QueryHourMetrics(ctx, nodeID, now.AddDate(0, 0, -30).Unix())
+		if qErr != nil {
+			return model.NodeMetricsResponse{}, true, qErr
+		}
+		series = downsampleSeries(hrs, 180)
+	case "1y":
+		hrs, qErr := p.QueryHourMetrics(ctx, nodeID, now.AddDate(0, 0, -365).Unix())
+		if qErr != nil {
+			return model.NodeMetricsResponse{}, true, qErr
+		}
+		series = downsampleSeries(hrs, 180)
+	}
+
+	// Append current live unflushed sample for non-realtime ranges so freshly added nodes have immediate data points.
+	if rangeName != "realtime" && curAcc.samples > 0 {
+		liveBucket := curAcc.toBucket(nodeID, now.Unix(), online)
+		if len(series) == 0 || series[len(series)-1].TS < liveBucket.TS {
+			series = append(series, liveBucket)
+		}
+	}
+
+	return model.NodeMetricsResponse{
+		NodeID:        nodeID,
+		Range:         rangeName,
+		UptimeRange:   uptimeRange,
+		UptimePct:     uptimePct,
+		Traffic:       traffic,
+		UptimeBuckets: uptimeBuckets,
+		Series:        series,
+	}, true, nil
 }
 
 // Snapshot builds the complete fleet telemetry snapshot and compact history per node.
@@ -188,7 +514,6 @@ func (h *Hub) Snapshot() model.TelemetryBroadcast {
 		if latest, ok := st.ring.Latest(); ok {
 			copyLatest := latest
 			if !online {
-				// Zero live throughput for offline display while keeping last known disk/specs.
 				copyLatest.NetInSpeed = 0
 				copyLatest.NetOutSpeed = 0
 			} else {
@@ -203,17 +528,58 @@ func (h *Hub) Snapshot() model.TelemetryBroadcast {
 			lastSeenUnix = st.lastSeen.Unix()
 		}
 
+		osLabel := strings.TrimSpace(st.meta.OS)
+		if osLabel == "" {
+			osLabel = st.detectedOS
+		}
+
+		var totalIn, totalOut uint64
+		var uptime24h []model.UptimeBucket
+		var uptime24hPct float64
+
+		if st.isMock {
+			mockSnap := buildMockMetricsResponse(st, "realtime", "24h", now)
+			totalIn = mockSnap.Traffic.TotalIn
+			totalOut = mockSnap.Traffic.TotalOut
+			uptime24h = mockSnap.UptimeBuckets
+			uptime24hPct = mockSnap.UptimePct
+		} else {
+			totalIn = st.persistedTotalIn + st.curMin.trafficInDelta
+			totalOut = st.persistedTotalOut + st.curMin.trafficOutDelta
+			if len(st.uptime24h) == 24 {
+				uptime24h = make([]model.UptimeBucket, len(st.uptime24h))
+				copy(uptime24h, st.uptime24h)
+				uptime24hPct = st.uptime24hPct
+				// Immediately turn the current hour bar green if node just came online before the 60s flush.
+				if online && uptime24h[23].ExpectedTicks == 0 {
+					uptime24h[23].OnlineTicks = 1
+					uptime24h[23].ExpectedTicks = 1
+					uptime24h[23].OnlinePct = 100
+					if uptime24hPct < 0 {
+						uptime24hPct = 100
+					}
+				}
+			} else {
+				uptime24h, uptime24hPct = buildUptimeBuckets(nil, now, "24h", online)
+			}
+		}
+
 		nodesOut = append(nodesOut, model.NodeTelemetry{
-			ID:        st.meta.ID,
-			Name:      st.meta.Name,
-			GroupName: st.meta.GroupName,
-			Region:    st.meta.Region,
-			OS:        st.meta.OS,
-			Status:    status,
-			IsMock:    st.isMock,
-			LastSeen:  lastSeenUnix,
-			Latest:    latestPtr,
-			History:   history,
+			ID:              st.meta.ID,
+			Name:            st.meta.Name,
+			GroupName:       st.meta.GroupName,
+			Region:          st.meta.Region,
+			OS:              osLabel,
+			Arch:            st.detectedArch,
+			Status:          status,
+			IsMock:          st.isMock,
+			LastSeen:        lastSeenUnix,
+			Latest:          latestPtr,
+			History:         history,
+			TrafficTotalIn:  totalIn,
+			TrafficTotalOut: totalOut,
+			Uptime24hPct:    uptime24hPct,
+			Uptime24h:       uptime24h,
 		})
 	}
 	h.mu.RUnlock()
@@ -256,21 +622,58 @@ func (h *Hub) Subscribe() (*Subscriber, func()) {
 	return sub, unsubscribe
 }
 
-// Start runs the periodic telemetry broadcast loop until ctx is canceled.
+// Start runs the periodic telemetry broadcast loop and SQLite persistence flusher until ctx is canceled.
 func (h *Hub) Start(ctx context.Context) {
 	h.mu.RLock()
-	interval := h.broadcastInterval
+	broadcastInterval := h.broadcastInterval
+	flushInterval := h.flushInterval
+	retentionDays := h.retentionDays
+	hasPersistence := h.persistence != nil
 	h.mu.RUnlock()
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	broadcastTicker := time.NewTicker(broadcastInterval)
+	defer broadcastTicker.Stop()
+
+	var flushCh <-chan time.Time
+	var pruneCh <-chan time.Time
+	if hasPersistence {
+		flushTicker := time.NewTicker(flushInterval)
+		defer flushTicker.Stop()
+		flushCh = flushTicker.C
+
+		pruneTicker := time.NewTicker(6 * time.Hour)
+		defer pruneTicker.Stop()
+		pruneCh = pruneTicker.C
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
+			if hasPersistence {
+				flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = h.FlushMetrics(flushCtx)
+				cancel()
+			}
 			return
-		case <-ticker.C:
+		case <-broadcastTicker.C:
 			h.BroadcastNow()
+		case <-flushCh:
+			flushCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if err := h.FlushMetrics(flushCtx); err != nil {
+				log.Printf("telemetry flush error: %v", err)
+			}
+			cancel()
+		case <-pruneCh:
+			h.mu.RLock()
+			p := h.persistence
+			h.mu.RUnlock()
+			if p != nil {
+				pruneCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				if err := p.PruneOldMetrics(pruneCtx, retentionDays); err != nil {
+					log.Printf("telemetry prune error: %v", err)
+				}
+				cancel()
+			}
 		}
 	}
 }
@@ -294,7 +697,6 @@ func (h *Hub) BroadcastNow() {
 		select {
 		case sub.C <- payload:
 		default:
-			// Slow consumer: drop frame rather than blocking hub.
 		}
 	}
 	h.mu.RUnlock()

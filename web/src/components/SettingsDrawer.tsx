@@ -96,9 +96,9 @@ export function SettingsDrawer() {
   const [iconSize, setIconSize] = useState(config.card.icon_size);
   const [borderRadius, setBorderRadius] = useState(config.card.border_radius);
   const [columns, setColumns] = useState(config.card.columns || 6);
-  const [gridMaxWidth, setGridMaxWidth] = useState(config.card.grid_max_width || 840);
-  const [gapX, setGapX] = useState(config.card.gap_x ?? 20);
-  const [gapY, setGapY] = useState(config.card.gap_y ?? 24);
+  const [gridWidthPct, setGridWidthPct] = useState(config.card.grid_max_width_pct || 94);
+  const [gapX, setGapX] = useState(config.card.gap_x ?? 28);
+  const [gapY, setGapY] = useState(config.card.gap_y ?? 26);
 
   const [uploading, setUploading] = useState(false);
   const [refreshingBing, setRefreshingBing] = useState(false);
@@ -123,9 +123,9 @@ export function SettingsDrawer() {
     iconSize: config.card.icon_size,
     borderRadius: config.card.border_radius,
     columns: config.card.columns || 6,
-    gridMaxWidth: config.card.grid_max_width || 840,
-    gapX: config.card.gap_x ?? 20,
-    gapY: config.card.gap_y ?? 24,
+    gridWidthPct: config.card.grid_max_width_pct || 94,
+    gapX: config.card.gap_x ?? 28,
+    gapY: config.card.gap_y ?? 26,
   });
 
   const favoritedBingWallpapers = useMemo(
@@ -169,18 +169,18 @@ export function SettingsDrawer() {
     setIconSize(config.card.icon_size);
     setBorderRadius(config.card.border_radius);
     setColumns(config.card.columns || 6);
-    setGridMaxWidth(config.card.grid_max_width || 840);
-    setGapX(config.card.gap_x ?? 20);
-    setGapY(config.card.gap_y ?? 24);
+    setGridWidthPct(config.card.grid_max_width_pct || 94);
+    setGapX(config.card.gap_x ?? 28);
+    setGapY(config.card.gap_y ?? 26);
     liveSlidersRef.current = {
       blur: config.wallpaper.blur,
       dim: config.wallpaper.dim,
       iconSize: config.card.icon_size,
       borderRadius: config.card.border_radius,
       columns: config.card.columns || 6,
-      gridMaxWidth: config.card.grid_max_width || 840,
-      gapX: config.card.gap_x ?? 20,
-      gapY: config.card.gap_y ?? 24,
+      gridWidthPct: config.card.grid_max_width_pct || 94,
+      gapX: config.card.gap_x ?? 28,
+      gapY: config.card.gap_y ?? 26,
     };
   }, [
     config.wallpaper.blur,
@@ -188,7 +188,7 @@ export function SettingsDrawer() {
     config.card.icon_size,
     config.card.border_radius,
     config.card.columns,
-    config.card.grid_max_width,
+    config.card.grid_max_width_pct,
     config.card.gap_x,
     config.card.gap_y,
   ]);
@@ -213,7 +213,7 @@ export function SettingsDrawer() {
         icon_size: latest.iconSize,
         border_radius: latest.borderRadius,
         columns: latest.columns,
-        grid_max_width: latest.gridMaxWidth,
+        grid_max_width_pct: latest.gridWidthPct,
         gap_x: latest.gapX,
         gap_y: latest.gapY,
       },
@@ -269,16 +269,16 @@ export function SettingsDrawer() {
     scheduleSliderCommit();
   };
 
-  const handleGridWidthLive = (val: number) => {
-    const clamped = Math.max(560, Math.min(1360, val));
-    setGridMaxWidth(clamped);
-    liveSlidersRef.current.gridMaxWidth = clamped;
-    setLiveCSSVar('--fg-grid-max-width', `${clamped}px`);
+  const handleGridWidthPctLive = (val: number) => {
+    const clamped = Math.max(50, Math.min(100, val));
+    setGridWidthPct(clamped);
+    liveSlidersRef.current.gridWidthPct = clamped;
+    setLiveCSSVar('--fg-grid-max-width', `${clamped}vw`);
     scheduleSliderCommit();
   };
 
   const handleGapXLive = (val: number) => {
-    const clamped = Math.max(8, Math.min(64, val));
+    const clamped = Math.max(8, Math.min(96, val));
     setGapX(clamped);
     liveSlidersRef.current.gapX = clamped;
     setLiveCSSVar('--fg-grid-gap-x', `${clamped}px`);
@@ -286,7 +286,7 @@ export function SettingsDrawer() {
   };
 
   const handleGapYLive = (val: number) => {
-    const clamped = Math.max(8, Math.min(64, val));
+    const clamped = Math.max(8, Math.min(80, val));
     setGapY(clamped);
     liveSlidersRef.current.gapY = clamped;
     setLiveCSSVar('--fg-grid-gap-y', `${clamped}px`);
@@ -993,20 +993,20 @@ export function SettingsDrawer() {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[13px]">
                 <label htmlFor="fg-width-slider" style={{ color: 'var(--fg-text-primary)' }}>
-                  图标区域宽度
+                  最大展开屏宽
                 </label>
                 <span className="fg-mono text-[12px]" style={{ color: 'var(--fg-primary)' }}>
-                  {gridMaxWidth} px
+                  {gridWidthPct}%
                 </span>
               </div>
               <input
                 id="fg-width-slider"
                 type="range"
-                min={560}
-                max={1360}
-                step={20}
-                value={gridMaxWidth}
-                onChange={(e) => handleGridWidthLive(Number(e.target.value))}
+                min={50}
+                max={100}
+                step={2}
+                value={gridWidthPct}
+                onChange={(e) => handleGridWidthPctLive(Number(e.target.value))}
                 onPointerUp={commitAllSlidersNow}
                 onKeyUp={commitAllSlidersNow}
                 className="fg-slider"
@@ -1027,7 +1027,7 @@ export function SettingsDrawer() {
                   id="fg-gapx-slider"
                   type="range"
                   min={8}
-                  max={64}
+                  max={96}
                   step={2}
                   value={gapX}
                   onChange={(e) => handleGapXLive(Number(e.target.value))}
@@ -1050,7 +1050,7 @@ export function SettingsDrawer() {
                   id="fg-gapy-slider"
                   type="range"
                   min={8}
-                  max={64}
+                  max={80}
                   step={2}
                   value={gapY}
                   onChange={(e) => handleGapYLive(Number(e.target.value))}

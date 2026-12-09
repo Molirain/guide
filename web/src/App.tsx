@@ -46,7 +46,7 @@ export function App() {
         <TopStatusBar />
 
         <main
-          className={`flex-1 flex flex-col items-center w-full max-w-[1440px] mx-auto px-4 pb-28 transition-all duration-300 ${
+          className={`flex-1 flex flex-col items-center w-full mx-auto px-4 pb-28 transition-all duration-300 ${
             zenMode ? 'justify-center -mt-10' : 'justify-start pt-10 sm:pt-14'
           }`}
         >

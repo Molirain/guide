@@ -101,6 +101,24 @@ func (h *NodesHandler) Snapshot(c *gin.Context) {
 	ok(c, h.hub.Snapshot())
 }
 
+// NodeMetrics returns historical downsampled charts, uptime status bars, and accumulated traffic for a node.
+func (h *NodesHandler) NodeMetrics(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	rangeName := strings.TrimSpace(c.DefaultQuery("range", "24h"))
+	uptimeRange := strings.TrimSpace(c.DefaultQuery("uptime_range", "24h"))
+
+	resp, found, err := h.hub.GetNodeMetrics(c.Request.Context(), id, rangeName, uptimeRange)
+	if err != nil {
+		handleStoreErr(c, err)
+		return
+	}
+	if !found {
+		fail(c, http.StatusNotFound, "node not found")
+		return
+	}
+	ok(c, resp)
+}
+
 // AgentReport ingests a single HTTP POST telemetry sample authenticated by node token.
 func (h *NodesHandler) AgentReport(c *gin.Context) {
 	node, okAuth := h.authenticateAgent(c)

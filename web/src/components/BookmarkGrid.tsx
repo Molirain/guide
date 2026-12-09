@@ -389,9 +389,9 @@ export function BookmarkGrid() {
   return (
     <section
       aria-label="快捷书签网格"
-      className="w-full mx-auto px-4 mt-8 transition-[opacity,transform] duration-240"
+      className="w-full mx-auto px-2 sm:px-4 mt-8 transition-[opacity,transform] duration-240 flex justify-center"
       style={{
-        maxWidth: 'var(--fg-grid-max-width, 840px)',
+        maxWidth: 'min(var(--fg-grid-max-width, 94vw), 96vw)',
         opacity: zenMode ? 0 : 1,
         pointerEvents: zenMode ? 'none' : 'auto',
         transform: zenMode ? 'translateY(10px)' : undefined,

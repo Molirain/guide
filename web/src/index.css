@@ -75,9 +75,9 @@
   --fg-card-radius: 16px;
   --fg-show-site-name: block;
   --fg-grid-cols: 6;
-  --fg-grid-max-width: 840px;
-  --fg-grid-gap-x: 20px;
-  --fg-grid-gap-y: 24px;
+  --fg-grid-max-width: 94vw;
+  --fg-grid-gap-x: 28px;
+  --fg-grid-gap-y: 26px;
   --fg-wallpaper-blur: 0px;
   --fg-wallpaper-dim: 0.32;
 
@@ -248,17 +248,22 @@ body,
   text-shadow: var(--fg-text-shadow-label);
 }
 
-/* Customizable bookmark grid bound to CSS variables for 60fps slider updates */
+/* Customizable bookmark grid with true pixel gaps & full viewport expansion */
 .fg-bookmark-grid {
   display: grid;
-  grid-template-columns: repeat(var(--fg-grid-cols, 6), minmax(0, 1fr));
-  column-gap: var(--fg-grid-gap-x, 20px);
-  row-gap: var(--fg-grid-gap-y, 24px);
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  grid-template-columns: repeat(var(--fg-grid-cols, 6), minmax(0, calc(var(--fg-icon-size, 64px) + 28px)));
+  column-gap: var(--fg-grid-gap-x, 28px);
+  row-gap: var(--fg-grid-gap-y, 26px);
+  justify-content: center;
   justify-items: center;
 }
 
 @media (max-width: 640px) {
   .fg-bookmark-grid {
+    width: 100%;
     grid-template-columns: repeat(min(var(--fg-grid-cols, 6), 4), minmax(0, 1fr));
   }
 }

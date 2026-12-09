@@ -27,6 +27,8 @@ services:
       AUTH_SECRET: "${AUTH_SECRET:-}"
       # 自定义壁纸最大上传体积（MB）
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-15}"
+      # 探针历史数据默认保留天数（默认 365 天，10 台节点 1 年约占 12MB）
+      TELEMETRY_RETENTION_DAYS: "${TELEMETRY_RETENTION_DAYS:-365}"
       # 设为 true 可开启 3 台模拟探针节点（生产环境建议保持 false）
       ENABLE_MOCK_NODES: "${ENABLE_MOCK_NODES:-false}"
       # 允许跨域来源列表（逗号分隔）

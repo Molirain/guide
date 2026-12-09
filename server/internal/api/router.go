@@ -107,9 +107,10 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		v1.POST("/agent/report", nodesH.AgentReport)
 		v1.GET("/agent/ws", nodesH.AgentWS)
 
-		// Frontend Telemetry Subscription (WebSocket + HTTP Snapshot)
+		// Frontend Telemetry Subscription (WebSocket + HTTP Snapshot + Historical Detail Metrics)
 		v1.GET("/ws/telemetry", nodesH.TelemetryWS)
 		v1.GET("/telemetry/snapshot", nodesH.Snapshot)
+		v1.GET("/telemetry/nodes/:id/metrics", nodesH.NodeMetrics)
 	}
 
 	// Embedded SPA static hosting placeholder + fallback.

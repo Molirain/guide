@@ -221,13 +221,16 @@ func normalizeConfig(cfg model.AppConfig) model.AppConfig {
 	if cfg.Card.Columns < 3 || cfg.Card.Columns > 12 {
 		cfg.Card.Columns = def.Card.Columns
 	}
-	if cfg.Card.GridMaxWidth < 560 || cfg.Card.GridMaxWidth > 1360 {
+	if cfg.Card.GridMaxWidth < 560 || cfg.Card.GridMaxWidth > 2400 {
 		cfg.Card.GridMaxWidth = def.Card.GridMaxWidth
 	}
-	if cfg.Card.GapX < 8 || cfg.Card.GapX > 64 {
+	if cfg.Card.GridMaxWidthPct < 50 || cfg.Card.GridMaxWidthPct > 100 {
+		cfg.Card.GridMaxWidthPct = def.Card.GridMaxWidthPct
+	}
+	if cfg.Card.GapX < 8 || cfg.Card.GapX > 96 {
 		cfg.Card.GapX = def.Card.GapX
 	}
-	if cfg.Card.GapY < 8 || cfg.Card.GapY > 64 {
+	if cfg.Card.GapY < 8 || cfg.Card.GapY > 80 {
 		cfg.Card.GapY = def.Card.GapY
 	}
 	if cfg.Search.DefaultEngine == "" {
