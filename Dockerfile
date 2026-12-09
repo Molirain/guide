@@ -26,19 +26,22 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 
 # Stage 3: Ultra-slim runtime image
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk add --no-cache ca-certificates tzdata su-exec \
     && adduser -D -u 10001 focusguide
 
 WORKDIR /app
 COPY --from=server-builder /out/focusguide /app/focusguide
-RUN mkdir -p /app/data && chown -R focusguide:focusguide /app
-
-USER focusguide
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /app/data && chown -R focusguide:focusguide /app
 
 ENV HOST=0.0.0.0 \
     PORT=8080 \
     DATA_DIR=/app/data \
-    GIN_MODE=release
+    GIN_MODE=release \
+    PUID=10001 \
+    PGID=10001
 
 EXPOSE 8080
 VOLUME ["/app/data"]
@@ -46,4 +49,4 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/api/v1/health || exit 1
 
-ENTRYPOINT ["/app/focusguide"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

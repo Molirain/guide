@@ -35,6 +35,7 @@ interface AppState {
 
   // Ephemeral runtime state
   authStatus: AuthStatus;
+  bingHasMore: boolean;
   telemetry: TelemetryBroadcast | null;
   telemetryConnected: boolean;
   zenMode: boolean;
@@ -49,7 +50,7 @@ interface AppState {
   showToast: (text: string, tone?: 'info' | 'error' | 'success') => void;
   clearToast: () => void;
   hydrateFromServer: () => Promise<void>;
-  refreshBingWallpapers: (force?: boolean) => Promise<void>;
+  refreshBingWallpapers: (force?: boolean, more?: boolean) => Promise<void>;
 
   // Auth
   loginAdmin: (password: string) => Promise<boolean>;
@@ -79,6 +80,7 @@ interface AppState {
 
   // Wallpapers
   uploadWallpaper: (file: File) => Promise<Wallpaper | null>;
+  favoriteBingWallpaper: (wp: BingWallpaper) => Promise<Wallpaper | null>;
   deleteWallpaper: (id: string) => Promise<boolean>;
 
   // Telemetry
@@ -139,6 +141,7 @@ export const useAppStore = create<AppState>()(
         authToken: '',
 
         authStatus: { auth_required: false, authenticated: true, mode: 'passwordless' },
+        bingHasMore: true,
         telemetry: null,
         telemetryConnected: false,
         zenMode: false,
@@ -198,18 +201,24 @@ export const useAppStore = create<AppState>()(
             set({ countdowns: cdRes.value });
           }
           if (bingRes.status === 'fulfilled' && bingRes.value.items?.length) {
-            set({ bingWallpapers: bingRes.value.items });
+            set({
+              bingWallpapers: bingRes.value.items,
+              bingHasMore: bingRes.value.has_more ?? true,
+            });
           }
           if (wpRes.status === 'fulfilled') {
             set({ localWallpapers: wpRes.value });
           }
         },
 
-        refreshBingWallpapers: async (force = false) => {
+        refreshBingWallpapers: async (force = false, more = false) => {
           try {
-            const res = await api.listBingWallpapers(force);
+            const res = await api.listBingWallpapers(force, more);
             if (res.items?.length) {
-              set({ bingWallpapers: res.items });
+              set({
+                bingWallpapers: res.items,
+                bingHasMore: res.has_more ?? false,
+              });
             }
           } catch (err) {
             handleMutationError(err, '获取 Bing 壁纸失败');
@@ -449,6 +458,24 @@ export const useAppStore = create<AppState>()(
           }
         },
 
+        favoriteBingWallpaper: async (wp) => {
+          try {
+            const saved = await api.favoriteBingWallpaper(wp);
+            const existing = get().localWallpapers;
+            const already = existing.some((w) => w.id === saved.id);
+            set({
+              localWallpapers: already
+                ? existing.map((w) => (w.id === saved.id ? saved : w))
+                : [saved, ...existing],
+            });
+            get().showToast(already ? '该 Bing 壁纸已在本地收藏列表中' : '已收藏到本地 Bing 壁纸库', 'success');
+            return saved;
+          } catch (err) {
+            handleMutationError(err, '收藏 Bing 壁纸失败');
+            return null;
+          }
+        },
+
         deleteWallpaper: async (id) => {
           try {
             await api.deleteWallpaper(id);
@@ -467,6 +494,7 @@ export const useAppStore = create<AppState>()(
               };
               await get().saveConfig(nextCfg);
             }
+            get().showToast('已删除本地壁纸', 'info');
             return true;
           } catch (err) {
             handleMutationError(err, '删除壁纸失败');

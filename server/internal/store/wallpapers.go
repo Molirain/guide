@@ -9,10 +9,10 @@ import (
 	"focusguide/server/internal/model"
 )
 
-// ListWallpapers returns uploaded custom wallpapers sorted newest first.
+// ListWallpapers returns locally stored wallpapers (uploaded + favorited Bing) sorted newest first.
 func (s *Store) ListWallpapers(ctx context.Context) ([]model.Wallpaper, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, filename, original_name, mime_type, size_bytes, url, created_at
+		`SELECT id, filename, original_name, mime_type, size_bytes, url, source, source_url, created_at
 		 FROM wallpapers
 		 ORDER BY created_at DESC`,
 	)
@@ -24,8 +24,11 @@ func (s *Store) ListWallpapers(ctx context.Context) ([]model.Wallpaper, error) {
 	items := make([]model.Wallpaper, 0)
 	for rows.Next() {
 		var w model.Wallpaper
-		if err := rows.Scan(&w.ID, &w.Filename, &w.OriginalName, &w.MimeType, &w.SizeBytes, &w.URL, &w.CreatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.Filename, &w.OriginalName, &w.MimeType, &w.SizeBytes, &w.URL, &w.Source, &w.SourceURL, &w.CreatedAt); err != nil {
 			return nil, err
+		}
+		if w.Source == "" {
+			w.Source = "upload"
 		}
 		items = append(items, w)
 	}
@@ -36,27 +39,49 @@ func (s *Store) ListWallpapers(ctx context.Context) ([]model.Wallpaper, error) {
 func (s *Store) GetWallpaper(ctx context.Context, id string) (model.Wallpaper, error) {
 	var w model.Wallpaper
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, filename, original_name, mime_type, size_bytes, url, created_at
+		`SELECT id, filename, original_name, mime_type, size_bytes, url, source, source_url, created_at
 		 FROM wallpapers WHERE id = ?`, id,
-	).Scan(&w.ID, &w.Filename, &w.OriginalName, &w.MimeType, &w.SizeBytes, &w.URL, &w.CreatedAt)
+	).Scan(&w.ID, &w.Filename, &w.OriginalName, &w.MimeType, &w.SizeBytes, &w.URL, &w.Source, &w.SourceURL, &w.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return w, ErrNotFound
+	}
+	if w.Source == "" {
+		w.Source = "upload"
+	}
+	return w, err
+}
+
+// FindWallpaperBySourceURL finds an already-saved Bing favorite wallpaper by its canonical source URL.
+func (s *Store) FindWallpaperBySourceURL(ctx context.Context, sourceURL string) (model.Wallpaper, error) {
+	var w model.Wallpaper
+	if sourceURL == "" {
+		return w, ErrNotFound
+	}
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, filename, original_name, mime_type, size_bytes, url, source, source_url, created_at
+		 FROM wallpapers WHERE source = 'bing_favorite' AND source_url = ? LIMIT 1`, sourceURL,
+	).Scan(&w.ID, &w.Filename, &w.OriginalName, &w.MimeType, &w.SizeBytes, &w.URL, &w.Source, &w.SourceURL, &w.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, ErrNotFound
 	}
 	return w, err
 }
 
-// CreateWallpaper inserts metadata for an uploaded wallpaper.
+// CreateWallpaper inserts metadata for a locally stored wallpaper.
 func (s *Store) CreateWallpaper(ctx context.Context, w model.Wallpaper) (model.Wallpaper, error) {
 	if w.ID == "" {
 		w.ID = NewID()
+	}
+	if w.Source == "" {
+		w.Source = "upload"
 	}
 	if w.CreatedAt == 0 {
 		w.CreatedAt = time.Now().Unix()
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO wallpapers(id, filename, original_name, mime_type, size_bytes, url, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		w.ID, w.Filename, w.OriginalName, w.MimeType, w.SizeBytes, w.URL, w.CreatedAt,
+		`INSERT INTO wallpapers(id, filename, original_name, mime_type, size_bytes, url, source, source_url, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		w.ID, w.Filename, w.OriginalName, w.MimeType, w.SizeBytes, w.URL, w.Source, w.SourceURL, w.CreatedAt,
 	)
 	return w, err
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DndContext,
   DragOverlay,
@@ -162,7 +163,10 @@ function SortableTile({
         )}
       </div>
 
-      <span className="fg-site-label text-[13px] font-medium leading-[18px] text-center max-w-[92px] truncate">
+      <span
+        className="fg-site-label text-[13px] font-medium leading-[18px] text-center truncate"
+        style={{ maxWidth: 'calc(var(--fg-icon-size, 64px) + 28px)' }}
+      >
         {bookmark.title}
       </span>
     </div>
@@ -172,7 +176,6 @@ function SortableTile({
 export function BookmarkGrid() {
   const bookmarks = useAppStore((s) => s.bookmarks);
   const zenMode = useAppStore((s) => s.zenMode);
-  const columns = useAppStore((s) => s.config.card.columns || 6);
   const setOpenFolderId = useAppStore((s) => s.setOpenFolderId);
   const openBookmarkModal = useAppStore((s) => s.openBookmarkModal);
   const createBookmark = useAppStore((s) => s.createBookmark);
@@ -386,11 +389,12 @@ export function BookmarkGrid() {
   return (
     <section
       aria-label="快捷书签网格"
-      className="w-full max-w-[840px] mx-auto px-4 mt-8 transition-all duration-240"
+      className="w-full mx-auto px-4 mt-8 transition-[opacity,transform] duration-240"
       style={{
+        maxWidth: 'var(--fg-grid-max-width, 840px)',
         opacity: zenMode ? 0 : 1,
         pointerEvents: zenMode ? 'none' : 'auto',
-        transform: zenMode ? 'translateY(10px)' : 'translateY(0)',
+        transform: zenMode ? 'translateY(10px)' : undefined,
       }}
     >
       <DndContext
@@ -407,12 +411,7 @@ export function BookmarkGrid() {
         }}
       >
         <SortableContext items={rootBookmarks.map((b) => b.id)} strategy={rectSortingStrategy}>
-          <div
-            className="grid gap-x-5 gap-y-6 justify-items-center"
-            style={{
-              gridTemplateColumns: `repeat(auto-fill, minmax(max(92px, calc(100% / ${columns} - 20px)), 1fr))`,
-            }}
-          >
+          <div className="fg-bookmark-grid">
             {rootBookmarks.map((bm, index) => (
               <SortableTile
                 key={bm.id}
@@ -445,43 +444,51 @@ export function BookmarkGrid() {
           </div>
         </SortableContext>
 
-        <DragOverlay dropAnimation={{ duration: 160, easing: 'cubic-bezier(0.2, 0, 0, 1)' }}>
-          {activeBookmark ? (
-            <div className="flex flex-col items-center gap-2 pointer-events-none">
-              <div
-                className="fg-glass-tile flex items-center justify-center scale-105"
-                style={{
-                  borderColor: 'var(--fg-primary)',
-                  boxShadow: 'var(--fg-shadow-modal)',
-                }}
+        {typeof document !== 'undefined'
+          ? createPortal(
+              <DragOverlay
+                zIndex={60}
+                dropAnimation={{ duration: 160, easing: 'cubic-bezier(0.2, 0, 0, 1)' }}
               >
-                {activeBookmark.type === 'folder' ? (
-                  <div className="w-full h-full p-2.5 grid grid-cols-2 gap-1.5 place-items-center">
-                    {(childrenByFolder.get(activeBookmark.id) || []).slice(0, 4).map((child) => (
-                      <SiteIcon
-                        key={child.id}
-                        title={child.title}
-                        url={child.url}
-                        iconType={child.icon_type}
-                        iconValue={child.icon_value}
-                        size="sm"
-                      />
-                    ))}
+                {activeBookmark ? (
+                  <div className="flex flex-col items-center gap-2 pointer-events-none">
+                    <div
+                      className="fg-glass-tile flex items-center justify-center scale-105"
+                      style={{
+                        borderColor: 'var(--fg-primary)',
+                        boxShadow: 'var(--fg-shadow-modal)',
+                      }}
+                    >
+                      {activeBookmark.type === 'folder' ? (
+                        <div className="w-full h-full p-2.5 grid grid-cols-2 gap-1.5 place-items-center">
+                          {(childrenByFolder.get(activeBookmark.id) || []).slice(0, 4).map((child) => (
+                            <SiteIcon
+                              key={child.id}
+                              title={child.title}
+                              url={child.url}
+                              iconType={child.icon_type}
+                              iconValue={child.icon_value}
+                              size="sm"
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <SiteIcon
+                          title={activeBookmark.title}
+                          url={activeBookmark.url}
+                          iconType={activeBookmark.icon_type}
+                          iconValue={activeBookmark.icon_value}
+                          size="md"
+                        />
+                      )}
+                    </div>
+                    <span className="fg-site-label text-[13px] font-medium">{activeBookmark.title}</span>
                   </div>
-                ) : (
-                  <SiteIcon
-                    title={activeBookmark.title}
-                    url={activeBookmark.url}
-                    iconType={activeBookmark.icon_type}
-                    iconValue={activeBookmark.icon_value}
-                    size="md"
-                  />
-                )}
-              </div>
-              <span className="fg-site-label text-[13px] font-medium">{activeBookmark.title}</span>
-            </div>
-          ) : null}
-        </DragOverlay>
+                ) : null}
+              </DragOverlay>,
+              document.body,
+            )
+          : null}
       </DndContext>
     </section>
   );

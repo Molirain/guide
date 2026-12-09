@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,7 +45,8 @@ func NewWallpaperHandler(st *store.Store, bing *service.BingService, wallpapersD
 
 func (h *WallpaperHandler) ListBing(c *gin.Context) {
 	forceRefresh := c.Query("refresh") == "1" || c.Query("refresh") == "true"
-	items, cachedAt, err := h.bing.GetWallpapers(c.Request.Context(), forceRefresh)
+	includeMore := c.Query("more") == "1" || c.Query("more") == "true"
+	items, cachedAt, hasMoreUpstream, err := h.bing.GetWallpapersWithHistory(c.Request.Context(), forceRefresh, includeMore)
 	if err != nil {
 		fail(c, http.StatusBadGateway, "failed to fetch bing wallpapers: "+err.Error())
 		return
@@ -52,6 +54,7 @@ func (h *WallpaperHandler) ListBing(c *gin.Context) {
 	ok(c, gin.H{
 		"cached_at": cachedAt.Unix(),
 		"items":     items,
+		"has_more":  hasMoreUpstream,
 	})
 }
 
@@ -125,6 +128,104 @@ func (h *WallpaperHandler) Upload(c *gin.Context) {
 		MimeType:     detectedMIME,
 		SizeBytes:    int64(len(data)),
 		URL:          "/uploads/wallpapers/" + filename,
+		Source:       "upload",
+	})
+	if err != nil {
+		_ = os.Remove(destPath)
+		handleStoreErr(c, err)
+		return
+	}
+	created(c, record)
+}
+
+// FavoriteBing downloads a Bing wallpaper image to local storage and saves it under source="bing_favorite".
+func (h *WallpaperHandler) FavoriteBing(c *gin.Context) {
+	var req struct {
+		URL       string `json:"url"`
+		UHDURL    string `json:"uhd_url"`
+		Title     string `json:"title"`
+		Copyright string `json:"copyright"`
+		StartDate string `json:"start_date"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, "invalid favorite wallpaper payload: "+err.Error())
+		return
+	}
+
+	primaryURL := strings.TrimSpace(req.UHDURL)
+	fallbackURL := strings.TrimSpace(req.URL)
+	if primaryURL == "" {
+		primaryURL = fallbackURL
+	}
+	if primaryURL == "" {
+		fail(c, http.StatusBadRequest, "url or uhd_url is required")
+		return
+	}
+
+	// Avoid duplicate local downloads for the same Bing wallpaper.
+	if existing, err := h.store.FindWallpaperBySourceURL(c.Request.Context(), primaryURL); err == nil {
+		ok(c, existing)
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
+		handleStoreErr(c, err)
+		return
+	}
+	if fallbackURL != "" && fallbackURL != primaryURL {
+		if existing, err := h.store.FindWallpaperBySourceURL(c.Request.Context(), fallbackURL); err == nil {
+			ok(c, existing)
+			return
+		}
+	}
+
+	data, err := h.bing.DownloadImage(c.Request.Context(), primaryURL, h.maxUploadSize)
+	if err != nil && fallbackURL != "" && fallbackURL != primaryURL {
+		data, err = h.bing.DownloadImage(c.Request.Context(), fallbackURL, h.maxUploadSize)
+	}
+	if err != nil {
+		fail(c, http.StatusBadGateway, "failed to download bing wallpaper: "+err.Error())
+		return
+	}
+
+	detectedMIME := detectWallpaperMIME(data)
+	ext, allowed := allowedWallpaperMIMEs[detectedMIME]
+	if !allowed {
+		fail(c, http.StatusUnsupportedMediaType, "downloaded resource is not a supported image type")
+		return
+	}
+
+	id := store.NewID()
+	filename := id + ext
+	destPath := filepath.Join(h.wallpapersDir, filename)
+	if err := os.MkdirAll(h.wallpapersDir, 0o755); err != nil {
+		fail(c, http.StatusInternalServerError, "failed to prepare wallpaper directory")
+		return
+	}
+	if err := os.WriteFile(destPath, data, 0o644); err != nil {
+		fail(c, http.StatusInternalServerError, "failed to save favorited wallpaper file")
+		return
+	}
+
+	displayName := strings.TrimSpace(req.Title)
+	if displayName == "" {
+		displayName = strings.TrimSpace(req.Copyright)
+	}
+	if displayName == "" {
+		if strings.TrimSpace(req.StartDate) != "" {
+			displayName = "Bing " + strings.TrimSpace(req.StartDate)
+		} else {
+			displayName = "Bing 壁纸"
+		}
+	}
+
+	record, err := h.store.CreateWallpaper(c.Request.Context(), model.Wallpaper{
+		ID:           id,
+		Filename:     filename,
+		OriginalName: displayName,
+		MimeType:     detectedMIME,
+		SizeBytes:    int64(len(data)),
+		URL:          "/uploads/wallpapers/" + filename,
+		Source:       "bing_favorite",
+		SourceURL:    primaryURL,
 	})
 	if err != nil {
 		_ = os.Remove(destPath)

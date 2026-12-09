@@ -13,6 +13,7 @@ import {
   MapPin,
   Plus,
   Search,
+  Server,
   Settings,
   Sun,
   X,
@@ -176,8 +177,10 @@ export function TopStatusBar() {
   const pinnedCountdown = countdowns.find((c) => c.pinned) || countdowns[0] || null;
   const countdownDays = pinnedCountdown ? daysUntilDate(pinnedCountdown.target_date) : null;
 
-  const hasNodes = (telemetry?.summary.total_nodes ?? 0) > 0;
-  const showTelemetryCapsule = config.widgets.show_telemetry && hasNodes;
+  const totalNodes = telemetry?.summary.total_nodes ?? 0;
+  const onlineNodes = telemetry?.summary.online_nodes ?? 0;
+  const hasNodes = totalNodes > 0;
+  const showTelemetryCapsule = config.widgets.show_telemetry;
   const weatherInfo = describeWeatherCode(weather?.weatherCode ?? 1);
 
   return (
@@ -321,38 +324,52 @@ export function TopStatusBar() {
             </div>
           )}
 
-          {/* Server Probe Micro-Status Capsule (auto-hidden when 0 nodes) */}
-          {showTelemetryCapsule && telemetry && (
+          {/* Server Probe Micro-Status Capsule (always accessible when enabled in settings) */}
+          {showTelemetryCapsule && (
             <button
               type="button"
               onClick={() => setTelemetryModalOpen(true)}
-              className="fg-glass fg-glass-interactive rounded-full px-3 py-1.5 hidden md:flex items-center gap-2 text-[12px] cursor-pointer active:scale-[0.98]"
+              className="fg-glass fg-glass-interactive rounded-full px-3 py-1.5 flex items-center gap-2 text-[12px] cursor-pointer active:scale-[0.98] shrink-0"
               style={{ color: 'var(--fg-text-primary)' }}
-              title="点击展开服务器实时监控面板"
+              title={hasNodes ? '点击展开服务器实时监控面板' : '点击打开服务器监控与节点管理'}
             >
-              <span className="relative flex h-2 w-2 shrink-0">
-                {telemetry.summary.online_nodes > 0 && (
-                  <span
-                    className="fg-animate-pulse absolute inset-0 rounded-full"
-                    style={{ backgroundColor: 'var(--fg-status-online)' }}
-                  />
-                )}
-                <span
-                  className="relative inline-flex rounded-full h-2 w-2"
-                  style={{
-                    backgroundColor:
-                      telemetry.summary.online_nodes > 0 ? 'var(--fg-status-online)' : 'var(--fg-text-muted)',
-                  }}
-                />
-              </span>
-              <span className="fg-mono font-medium">
-                {telemetry.summary.online_nodes}/{telemetry.summary.total_nodes} Online
-              </span>
-              <span style={{ color: 'var(--fg-text-muted)' }}>·</span>
-              <span className="fg-mono" style={{ color: 'var(--fg-text-secondary)' }}>
-                ↑{formatSpeedCompact(telemetry.summary.total_net_out_speed)} ↓
-                {formatSpeedCompact(telemetry.summary.total_net_in_speed)}
-              </span>
+              {hasNodes && telemetry ? (
+                <>
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    {onlineNodes > 0 && (
+                      <span
+                        className="fg-animate-pulse absolute inset-0 rounded-full"
+                        style={{ backgroundColor: 'var(--fg-status-online)' }}
+                      />
+                    )}
+                    <span
+                      className="relative inline-flex rounded-full h-2 w-2"
+                      style={{
+                        backgroundColor: onlineNodes > 0 ? 'var(--fg-status-online)' : 'var(--fg-text-muted)',
+                      }}
+                    />
+                  </span>
+                  <span className="fg-mono font-medium">
+                    {onlineNodes}/{totalNodes}
+                    <span className="hidden sm:inline"> Online</span>
+                  </span>
+                  <span className="hidden md:inline" style={{ color: 'var(--fg-text-muted)' }}>
+                    ·
+                  </span>
+                  <span className="hidden md:inline fg-mono" style={{ color: 'var(--fg-text-secondary)' }}>
+                    ↑{formatSpeedCompact(telemetry.summary.total_net_out_speed)} ↓
+                    {formatSpeedCompact(telemetry.summary.total_net_in_speed)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Server className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--fg-primary)' }} />
+                  <span className="font-medium">服务器</span>
+                  <span className="hidden md:inline" style={{ color: 'var(--fg-text-muted)' }}>
+                    · 添加节点
+                  </span>
+                </>
+              )}
             </button>
           )}
         </div>

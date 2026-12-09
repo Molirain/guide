@@ -43,7 +43,9 @@ jobs:
 
       - name: Verify Go Agent
         working-directory: agent
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go test -v ./...
 
       - name: Verify Frontend TypeScript & Build
         working-directory: web

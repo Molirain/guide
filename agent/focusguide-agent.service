@@ -6,9 +6,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Recommended: store FOCUSGUIDE_SERVER and FOCUSGUIDE_TOKEN in /etc/focusguide-agent.env (chmod 600)
+# Recommended: store FOCUSGUIDE_SERVER, FOCUSGUIDE_TOKEN, and optional mTLS paths
+# (FOCUSGUIDE_CLIENT_CERT / FOCUSGUIDE_CLIENT_KEY / FOCUSGUIDE_CA_CERT)
+# in /etc/focusguide-agent.env (chmod 600)
 EnvironmentFile=-/etc/focusguide-agent.env
 ExecStart=/usr/local/bin/focusguide-agent --interval 2s
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5s
 

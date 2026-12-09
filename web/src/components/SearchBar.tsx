@@ -185,7 +185,7 @@ export function SearchBar({ inputRef }: SearchBarProps) {
     setSelectedIdx(-1);
   };
 
-  const navigateToSearch = (rawTerm: string, newTab = false) => {
+  const navigateToSearch = (rawTerm: string, newTab = true) => {
     const term = rawTerm.trim();
     if (!term) return;
 
@@ -200,6 +200,11 @@ export function SearchBar({ inputRef }: SearchBarProps) {
       dest = currentEngine.url_template.replace('%s', encodeURIComponent(term));
     }
 
+    setFocused(false);
+    setQuery('');
+    setSuggestions([]);
+    setSelectedIdx(-1);
+
     if (newTab) {
       window.open(dest, '_blank', 'noopener,noreferrer');
     } else {
@@ -207,7 +212,7 @@ export function SearchBar({ inputRef }: SearchBarProps) {
     }
   };
 
-  const openBookmarkEntry = (bm: Bookmark, newTab = false) => {
+  const openBookmarkEntry = (bm: Bookmark, newTab = true) => {
     setFocused(false);
     setBookmarkMode(false);
     setQuery('');
@@ -264,7 +269,8 @@ export function SearchBar({ inputRef }: SearchBarProps) {
 
     if (e.key === 'Enter') {
       e.preventDefault();
-      const newTab = e.ctrlKey || e.metaKey;
+      // Default to opening in a new tab so FocusGuide stays open (Alt+Enter for same-tab navigation)
+      const newTab = !e.altKey;
       if (selectedIdx >= 0 && selectedIdx < entries.length) {
         const picked = entries[selectedIdx];
         if (picked.kind === 'bookmark') {
@@ -424,7 +430,7 @@ export function SearchBar({ inputRef }: SearchBarProps) {
                     onMouseEnter={() => setSelectedIdx(idx)}
                     onMouseDown={(e) => {
                       e.preventDefault();
-                      openBookmarkEntry(bm, e.ctrlKey || e.metaKey);
+                      openBookmarkEntry(bm, !e.altKey);
                     }}
                     className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left cursor-pointer transition-colors"
                     style={{
@@ -457,7 +463,7 @@ export function SearchBar({ inputRef }: SearchBarProps) {
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    navigateToSearch(entry.text, e.ctrlKey || e.metaKey);
+                    navigateToSearch(entry.text, !e.altKey);
                   }}
                   className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left cursor-pointer transition-colors"
                   style={{

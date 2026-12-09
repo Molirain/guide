@@ -145,10 +145,15 @@ export const api = {
     }),
 
   // Wallpapers
-  listBingWallpapers: (refresh = false) =>
-    request<{ cached_at: number; items: BingWallpaper[] }>(
-      `/bing/wallpapers${refresh ? '?refresh=true' : ''}`,
-    ),
+  listBingWallpapers: (refresh = false, more = false) => {
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', 'true');
+    if (more) params.set('more', 'true');
+    const qs = params.toString();
+    return request<{ cached_at: number; items: BingWallpaper[]; has_more?: boolean }>(
+      `/bing/wallpapers${qs ? `?${qs}` : ''}`,
+    );
+  },
   listWallpapers: () => request<Wallpaper[]>('/wallpapers'),
   uploadWallpaper: (file: File) => {
     const form = new FormData();
@@ -158,6 +163,17 @@ export const api = {
       body: form,
     });
   },
+  favoriteBingWallpaper: (wp: BingWallpaper) =>
+    request<Wallpaper>('/wallpapers/favorite-bing', {
+      method: 'POST',
+      body: JSON.stringify({
+        url: wp.url,
+        uhd_url: wp.uhd_url,
+        title: wp.title,
+        copyright: wp.copyright,
+        start_date: wp.start_date,
+      }),
+    }),
   deleteWallpaper: (id: string) =>
     request<{ id: string; deleted: boolean }>(`/wallpapers/${encodeURIComponent(id)}`, {
       method: 'DELETE',

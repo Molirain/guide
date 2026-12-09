@@ -96,6 +96,7 @@ docker compose pull && docker compose up -d
 | `MAX_UPLOAD_MB` | `15` | 自定义壁纸上传体积上限（MB） |
 | `ENABLE_MOCK_NODES` | `false` | 开启 3 台模拟探针节点（生产环境建议保持 `false`） |
 | `GIN_MODE` | `debug`（容器内为 `release`） | 生产推荐 `release` |
+| `PUID` / `PGID` | `10001`（仅 Docker） | 容器启动自动修正 `/app/data` 归属后降权运行，无需宿主机手动 `chown` |
 
 ---
 
@@ -146,7 +147,7 @@ server {
 ### 4.1 在 FocusGuide 网页中创建节点
 
 1. 点击首页顶部探针胶囊或进入「设置 → 服务器探针与节点管理 → 管理探针节点」。
-2. 填写节点名称、分组、地区与系统标签并创建节点，复制系统自动生成的 `token`。
+2. 填写节点名称、分组、地区（如 `JP 东京`、`HK 香港`、`SG 新加坡`、`US 洛杉矶`、`DE 法兰克福`、`CN 上海`，面板将自动渲染对应矢量地区旗帜）与系统标签并创建节点，复制系统自动生成的 `token`。
 
 ### 4.2 从 GitHub Releases 下载预编译探针并配置 systemd（Linux）
 
@@ -163,11 +164,15 @@ sudo curl -fsSL "https://github.com/Molirain/guide/releases/latest/download/${AG
   -o /usr/local/bin/focusguide-agent
 sudo chmod +x /usr/local/bin/focusguide-agent
 
-# 2. 创建受保护的环境变量文件
+# 2. 创建受保护的环境变量文件（若服务端开启 mTLS，一并配置客户端证书路径）
 sudo tee /etc/focusguide-agent.env >/dev/null <<'EOF'
 FOCUSGUIDE_SERVER=https://guide.example.com
 FOCUSGUIDE_TOKEN=替换为你的节点Token
 FOCUSGUIDE_INTERVAL=2s
+# 可选：服务端开启 mTLS 双向认证时配置（每 30s 自动检测变更热重载，也支持 systemctl reload 立即生效）
+# FOCUSGUIDE_CLIENT_CERT=/etc/focusguide/mtls/client.crt
+# FOCUSGUIDE_CLIENT_KEY=/etc/focusguide/mtls/client.key
+# FOCUSGUIDE_CA_CERT=/etc/focusguide/mtls/ca.crt
 EOF
 sudo chmod 600 /etc/focusguide-agent.env
 
@@ -197,6 +202,90 @@ sudo systemctl status focusguide-agent
 - `--mode` / `FOCUSGUIDE_MODE`：`ws`（默认，断线自动指数退避重连）或 `http`
 - `--ping-target` / `FOCUSGUIDE_PING_TARGET`：自定义 TCP 延迟探测目标（默认自动探测服务端主机端口）
 - `--disk-path` / `FOCUSGUIDE_DISK_PATH`：监控磁盘挂载点（Linux 默认 `/`，Windows 默认 `C:\`）
+- `--client-cert` / `FOCUSGUIDE_CLIENT_CERT`：mTLS 客户端证书 PEM 路径（需与 `--client-key` 配对使用，支持自动热重载）
+- `--client-key` / `FOCUSGUIDE_CLIENT_KEY`：mTLS 客户端私钥 PEM 路径
+- `--ca-cert` / `FOCUSGUIDE_CA_CERT`：可选自定义 CA 根证书 PEM 路径（支持多 CA 合并文件与热重载，自签服务端证书时可替代 `--insecure`）
+
+### 4.4 探针更新与指定版本回滚（Linux）
+
+探针仅依赖单一静态二进制文件，更新时**不会覆盖** `/etc/focusguide-agent.env` 中的 Token 与证书配置：
+
+```bash
+# 1. 自动识别架构（如需锁定或回滚指定版本，把 VERSION 改为例如 tags/v1.1.0）
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64)  AGENT_BIN="focusguide-agent-linux-amd64" ;;
+  aarch64) AGENT_BIN="focusguide-agent-linux-arm64" ;;
+  *)       echo "Unsupported arch: $ARCH"; exit 1 ;;
+esac
+
+# 默认更新到最新版本；若指定版本请改为:
+# URL="https://github.com/Molirain/guide/releases/download/v1.1.0/${AGENT_BIN}"
+URL="https://github.com/Molirain/guide/releases/latest/download/${AGENT_BIN}"
+
+# 2. 下载到临时文件并原子替换，避免覆盖运行中的二进制报错
+sudo curl -fsSL "$URL" -o /usr/local/bin/focusguide-agent.new
+sudo chmod +x /usr/local/bin/focusguide-agent.new
+sudo mv -f /usr/local/bin/focusguide-agent.new /usr/local/bin/focusguide-agent
+
+# 3. 同步最新 systemd 模板（如含 ExecReload 等更新）并重启服务
+sudo curl -fsSL "https://github.com/Molirain/guide/releases/latest/download/focusguide-agent.service" \
+  -o /etc/systemd/system/focusguide-agent.service
+sudo systemctl daemon-reload
+sudo systemctl restart focusguide-agent
+
+# 4. 校验版本号与运行日志
+/usr/local/bin/focusguide-agent --version
+sudo journalctl -u focusguide-agent -n 20 --no-pager
+```
+
+### 4.5 mTLS 证书部署与零停机轮换（含更换 CA 根证书）
+
+#### 1. 首次部署客户端证书
+
+将签发给该节点的客户端证书与私钥放置于受保护目录（若服务端本身使用自签/私有 CA，同时放上 `ca.crt`）：
+
+```bash
+sudo mkdir -p /etc/focusguide/mtls
+# 上传或复制 client.crt、client.key（及可选 ca.crt）至 /etc/focusguide/mtls/
+sudo chmod 700 /etc/focusguide/mtls
+sudo chmod 600 /etc/focusguide/mtls/*
+```
+
+在 `/etc/focusguide-agent.env` 中启用配置（服务端走 8443 等非标端口时 URL 需带上端口）：
+
+```dotenv
+FOCUSGUIDE_SERVER=https://guide.example.com:8443
+FOCUSGUIDE_TOKEN=替换为你的节点Token
+FOCUSGUIDE_CLIENT_CERT=/etc/focusguide/mtls/client.crt
+FOCUSGUIDE_CLIENT_KEY=/etc/focusguide/mtls/client.key
+# 若服务端 TLS 证书由公共 CA（如 Let's Encrypt）签发，可省略 FOCUSGUIDE_CA_CERT；
+# 若服务端证书由你自己的私有 CA 签发，则填入私有 CA 路径：
+# FOCUSGUIDE_CA_CERT=/etc/focusguide/mtls/ca.crt
+```
+
+#### 2. 日常替换客户端证书（零重启热重载）
+
+探针内置了证书热重载机制（每 **30 秒**自动校验 `client.crt`、`client.key`、`ca.crt` 的 SHA-256 指纹变更，同时支持 `SIGHUP`）：
+- 直接用新证书覆盖 `/etc/focusguide/mtls/client.crt` 与 `client.key`（如果正在复制一半文件尚未配对，探针会自动跳过并保持旧证书在线，绝不会崩溃）。
+- 最多等待 30 秒探针就会自动加载新证书并平滑重连 WebSocket；如需**立刻生效**，执行：
+  ```bash
+  sudo systemctl reload focusguide-agent
+  ```
+
+#### 3. 平滑更换 CA 根证书（例如明年 CA 到期/换新，零中断 4 步法）
+
+因为 Nginx 的 `ssl_client_certificate` 与探针的 `FOCUSGUIDE_CA_CERT` 均原生支持**单个 PEM 文件中包含多个 CA 证书**，更换 CA 建议按以下 4 步无缝过渡：
+
+1. **合并双 CA（过渡期同时信任新旧 CA）**：
+   ```bash
+   cat new-ca.crt old-ca.crt > ca-bundle.crt
+   ```
+   - 将 `ca-bundle.crt` 更新到反代服务端（例如 NPM 的 `/data/mtls/ca.crt`）并重载 Nginx；
+   - 如果探针配置了 `FOCUSGUIDE_CA_CERT`，也把 `ca-bundle.crt` 覆盖到 `/etc/focusguide/mtls/ca.crt`（探针 30s 内自动热重载或 `systemctl reload`）。
+2. **签发并下发新客户端证书**：用 `new-ca` 签发新的 `client.crt` / `client.key`，逐台覆盖探针机器上的 `/etc/focusguide/mtls/client.crt` 和 `client.key`（以及更新服务端证书）。
+3. **验证全部节点切换成功**：在 FocusGuide 监控面板确认所有探针在线且 `journalctl -u focusguide-agent` 已打印 `reloaded ... TLS/mTLS certificates`。
+4. **移除旧 CA**：将服务端和探针的 `ca.crt` 替换为仅包含 `new-ca.crt` 的文件并重载，至此旧 CA 正式下线，全程监控不中断。
 
 ---
 

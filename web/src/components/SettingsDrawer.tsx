@@ -1,8 +1,12 @@
-import { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { type ChangeEvent, type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
+  ChevronDown,
   CloudUpload,
   Download,
+  Heart,
+  Image as ImageIcon,
   Lock,
   LogOut,
   Pencil,
@@ -16,7 +20,19 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { applyThemeMode, setLiveCSSVar } from '@/lib/appearance';
-import type { AppConfig, ExportBundle, SearchBang, SuggestionProvider, ThemeMode } from '@/types';
+import type {
+  AppConfig,
+  BingWallpaper,
+  ExportBundle,
+  SearchBang,
+  SuggestionProvider,
+  ThemeMode,
+  Wallpaper,
+} from '@/types';
+
+type WallpaperContextMenu =
+  | { kind: 'bing'; x: number; y: number; wp: BingWallpaper; favRecord: Wallpaper | null }
+  | { kind: 'local'; x: number; y: number; wp: Wallpaper };
 
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
@@ -60,9 +76,11 @@ export function SettingsDrawer() {
   const config = useAppStore((s) => s.config);
   const saveConfig = useAppStore((s) => s.saveConfig);
   const bingWallpapers = useAppStore((s) => s.bingWallpapers);
+  const bingHasMore = useAppStore((s) => s.bingHasMore);
   const localWallpapers = useAppStore((s) => s.localWallpapers);
   const refreshBingWallpapers = useAppStore((s) => s.refreshBingWallpapers);
   const uploadWallpaper = useAppStore((s) => s.uploadWallpaper);
+  const favoriteBingWallpaper = useAppStore((s) => s.favoriteBingWallpaper);
   const deleteWallpaper = useAppStore((s) => s.deleteWallpaper);
   const exportBackup = useAppStore((s) => s.exportBackup);
   const importBackup = useAppStore((s) => s.importBackup);
@@ -77,9 +95,17 @@ export function SettingsDrawer() {
   const [dim, setDim] = useState(config.wallpaper.dim);
   const [iconSize, setIconSize] = useState(config.card.icon_size);
   const [borderRadius, setBorderRadius] = useState(config.card.border_radius);
+  const [columns, setColumns] = useState(config.card.columns || 6);
+  const [gridMaxWidth, setGridMaxWidth] = useState(config.card.grid_max_width || 840);
+  const [gapX, setGapX] = useState(config.card.gap_x ?? 20);
+  const [gapY, setGapY] = useState(config.card.gap_y ?? 24);
 
   const [uploading, setUploading] = useState(false);
   const [refreshingBing, setRefreshingBing] = useState(false);
+  const [loadingMoreBing, setLoadingMoreBing] = useState(false);
+  const [savingFavUrl, setSavingFavUrl] = useState<string | null>(null);
+  const [bingVisibleCount, setBingVisibleCount] = useState(8);
+  const [contextMenu, setContextMenu] = useState<WallpaperContextMenu | null>(null);
 
   // Bang editor state
   const [editingBangIdx, setEditingBangIdx] = useState<number | null>(null);
@@ -96,7 +122,20 @@ export function SettingsDrawer() {
     dim: config.wallpaper.dim,
     iconSize: config.card.icon_size,
     borderRadius: config.card.border_radius,
+    columns: config.card.columns || 6,
+    gridMaxWidth: config.card.grid_max_width || 840,
+    gapX: config.card.gap_x ?? 20,
+    gapY: config.card.gap_y ?? 24,
   });
+
+  const favoritedBingWallpapers = useMemo(
+    () => localWallpapers.filter((w) => w.source === 'bing_favorite'),
+    [localWallpapers],
+  );
+  const uploadedWallpapers = useMemo(
+    () => localWallpapers.filter((w) => w.source !== 'bing_favorite'),
+    [localWallpapers],
+  );
 
   useEffect(() => {
     return () => {
@@ -107,21 +146,51 @@ export function SettingsDrawer() {
   }, []);
 
   useEffect(() => {
+    if (!contextMenu) return;
+    const dismiss = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('mousedown', dismiss);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', dismiss);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
     setBlur(config.wallpaper.blur);
     setDim(config.wallpaper.dim);
     setIconSize(config.card.icon_size);
     setBorderRadius(config.card.border_radius);
+    setColumns(config.card.columns || 6);
+    setGridMaxWidth(config.card.grid_max_width || 840);
+    setGapX(config.card.gap_x ?? 20);
+    setGapY(config.card.gap_y ?? 24);
     liveSlidersRef.current = {
       blur: config.wallpaper.blur,
       dim: config.wallpaper.dim,
       iconSize: config.card.icon_size,
       borderRadius: config.card.border_radius,
+      columns: config.card.columns || 6,
+      gridMaxWidth: config.card.grid_max_width || 840,
+      gapX: config.card.gap_x ?? 20,
+      gapY: config.card.gap_y ?? 24,
     };
   }, [
     config.wallpaper.blur,
     config.wallpaper.dim,
     config.card.icon_size,
     config.card.border_radius,
+    config.card.columns,
+    config.card.grid_max_width,
+    config.card.gap_x,
+    config.card.gap_y,
   ]);
 
   if (!open) return null;
@@ -130,18 +199,33 @@ export function SettingsDrawer() {
     void saveConfig(patch(useAppStore.getState().config));
   };
 
+  const commitAllSlidersNow = () => {
+    if (sliderSaveTimerRef.current !== null) {
+      window.clearTimeout(sliderSaveTimerRef.current);
+      sliderSaveTimerRef.current = null;
+    }
+    const latest = liveSlidersRef.current;
+    commitPatch((prev) => ({
+      ...prev,
+      wallpaper: { ...prev.wallpaper, blur: latest.blur, dim: latest.dim },
+      card: {
+        ...prev.card,
+        icon_size: latest.iconSize,
+        border_radius: latest.borderRadius,
+        columns: latest.columns,
+        grid_max_width: latest.gridMaxWidth,
+        gap_x: latest.gapX,
+        gap_y: latest.gapY,
+      },
+    }));
+  };
+
   const scheduleSliderCommit = () => {
     if (sliderSaveTimerRef.current !== null) {
       window.clearTimeout(sliderSaveTimerRef.current);
     }
     sliderSaveTimerRef.current = window.setTimeout(() => {
-      sliderSaveTimerRef.current = null;
-      const latest = liveSlidersRef.current;
-      commitPatch((prev) => ({
-        ...prev,
-        wallpaper: { ...prev.wallpaper, blur: latest.blur, dim: latest.dim },
-        card: { ...prev.card, icon_size: latest.iconSize, border_radius: latest.borderRadius },
-      }));
+      commitAllSlidersNow();
     }, 180);
   };
 
@@ -175,6 +259,108 @@ export function SettingsDrawer() {
     liveSlidersRef.current.borderRadius = clamped;
     setLiveCSSVar('--fg-card-radius', `${clamped}px`);
     scheduleSliderCommit();
+  };
+
+  const handleColumnsLive = (val: number) => {
+    const clamped = Math.max(3, Math.min(12, val));
+    setColumns(clamped);
+    liveSlidersRef.current.columns = clamped;
+    setLiveCSSVar('--fg-grid-cols', String(clamped));
+    scheduleSliderCommit();
+  };
+
+  const handleGridWidthLive = (val: number) => {
+    const clamped = Math.max(560, Math.min(1360, val));
+    setGridMaxWidth(clamped);
+    liveSlidersRef.current.gridMaxWidth = clamped;
+    setLiveCSSVar('--fg-grid-max-width', `${clamped}px`);
+    scheduleSliderCommit();
+  };
+
+  const handleGapXLive = (val: number) => {
+    const clamped = Math.max(8, Math.min(64, val));
+    setGapX(clamped);
+    liveSlidersRef.current.gapX = clamped;
+    setLiveCSSVar('--fg-grid-gap-x', `${clamped}px`);
+    scheduleSliderCommit();
+  };
+
+  const handleGapYLive = (val: number) => {
+    const clamped = Math.max(8, Math.min(64, val));
+    setGapY(clamped);
+    liveSlidersRef.current.gapY = clamped;
+    setLiveCSSVar('--fg-grid-gap-y', `${clamped}px`);
+    scheduleSliderCommit();
+  };
+
+  const applyBingWallpaper = (wp: BingWallpaper) => {
+    const full = wp.uhd_url || wp.url;
+    commitPatch((prev) => ({
+      ...prev,
+      wallpaper: {
+        ...prev.wallpaper,
+        mode: 'bing',
+        bing_auto_rotate: false,
+        selected_id: '',
+        selected_url: full,
+      },
+    }));
+  };
+
+  const applyLocalWallpaper = (wp: Wallpaper) => {
+    commitPatch((prev) => ({
+      ...prev,
+      wallpaper: {
+        ...prev.wallpaper,
+        mode: 'custom',
+        bing_auto_rotate: false,
+        selected_id: wp.id,
+        selected_url: wp.url,
+      },
+    }));
+  };
+
+  const findFavoriteForBing = (wp: BingWallpaper): Wallpaper | null => {
+    const full = wp.uhd_url || wp.url;
+    return (
+      favoritedBingWallpapers.find((item) => item.source_url === full || item.source_url === wp.url) || null
+    );
+  };
+
+  const openBingContextMenu = (e: ReactMouseEvent, wp: BingWallpaper) => {
+    e.preventDefault();
+    const x = Math.min(e.clientX, window.innerWidth - 208);
+    const y = Math.min(e.clientY, window.innerHeight - 108);
+    setContextMenu({ kind: 'bing', x, y, wp, favRecord: findFavoriteForBing(wp) });
+  };
+
+  const openLocalContextMenu = (e: ReactMouseEvent, wp: Wallpaper) => {
+    e.preventDefault();
+    const x = Math.min(e.clientX, window.innerWidth - 208);
+    const y = Math.min(e.clientY, window.innerHeight - 108);
+    setContextMenu({ kind: 'local', x, y, wp });
+  };
+
+  const handleFavoriteBing = async (wp: BingWallpaper) => {
+    const key = wp.uhd_url || wp.url;
+    setSavingFavUrl(key);
+    try {
+      await favoriteBingWallpaper(wp);
+    } finally {
+      setSavingFavUrl(null);
+    }
+  };
+
+  const handleLoadMoreBing = async () => {
+    if (bingHasMore) {
+      setLoadingMoreBing(true);
+      try {
+        await refreshBingWallpapers(false, true);
+      } finally {
+        setLoadingMoreBing(false);
+      }
+    }
+    setBingVisibleCount((prev) => prev + 8);
   };
 
   const handleThemeChange = (mode: ThemeMode) => {
@@ -370,41 +556,34 @@ export function SettingsDrawer() {
               }
             />
 
-            {/* Recent 8-Day Bing Wallpaper 4x2 Grid */}
-            <div className="space-y-1.5">
+            {/* Bing Daily & Historical Wallpaper Grid (Right-click to favorite locally) */}
+            <div className="space-y-2">
               <div className="flex items-center justify-between text-[12px]" style={{ color: 'var(--fg-text-secondary)' }}>
-                <span>最近 8 天 Bing 壁纸</span>
-                <span className="fg-mono text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
-                  {bingWallpapers.length} / 8
+                <span>Bing 每日与历史壁纸</span>
+                <span className="text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
+                  右键收藏到本地 · {Math.min(bingVisibleCount, bingWallpapers.length)}/{bingWallpapers.length}
                 </span>
               </div>
               <div className="grid grid-cols-4 gap-2">
-                {bingWallpapers.slice(0, 8).map((wp, idx) => {
+                {bingWallpapers.slice(0, bingVisibleCount).map((wp, idx) => {
                   const full = wp.uhd_url || wp.url;
                   const isSelected =
                     config.wallpaper.mode === 'bing' &&
                     (config.wallpaper.bing_auto_rotate ? idx === 0 : activeBingUrl === full || activeBingUrl === wp.url);
+                  const favRecord = findFavoriteForBing(wp);
+                  const isSaving = savingFavUrl === full;
                   return (
                     <button
                       key={`${wp.start_date}-${idx}`}
                       type="button"
-                      onClick={() =>
-                        commitPatch((prev) => ({
-                          ...prev,
-                          wallpaper: {
-                            ...prev.wallpaper,
-                            mode: 'bing',
-                            bing_auto_rotate: false,
-                            selected_id: '',
-                            selected_url: full,
-                          },
-                        }))
-                      }
+                      onClick={() => applyBingWallpaper(wp)}
+                      onContextMenu={(e) => openBingContextMenu(e, wp)}
                       className="relative aspect-[16/10] rounded-lg overflow-hidden cursor-pointer transition-all"
                       style={{
                         border: isSelected ? '2px solid var(--fg-primary)' : '1px solid var(--fg-border-subtle)',
+                        opacity: isSaving ? 0.6 : 1,
                       }}
-                      title={`${wp.title}\n${wp.copyright}`}
+                      title={`${wp.title}\n${wp.copyright}\n（左键设为壁纸，右键收藏到本地）`}
                     >
                       <img
                         src={wp.url}
@@ -412,6 +591,15 @@ export function SettingsDrawer() {
                         loading="lazy"
                         className="w-full h-full object-cover"
                       />
+                      {favRecord && (
+                        <span
+                          className="absolute bottom-1 left-1 w-4 h-4 rounded-full flex items-center justify-center"
+                          style={{ backgroundColor: 'rgba(15, 20, 26, 0.72)', color: 'var(--fg-error)' }}
+                          title="已收藏到本地"
+                        >
+                          <Heart className="w-2.5 h-2.5 fill-current" />
+                        </span>
+                      )}
                       {isSelected && (
                         <span
                           className="absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center"
@@ -435,22 +623,51 @@ export function SettingsDrawer() {
                   </div>
                 )}
               </div>
+
+              {bingWallpapers.length > 0 &&
+                (bingHasMore || bingVisibleCount < bingWallpapers.length ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadMoreBing()}
+                    disabled={loadingMoreBing}
+                    className="w-full py-1.5 px-3 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors hover:bg-white/5"
+                    style={{
+                      backgroundColor: 'var(--fg-glass-nested-bg)',
+                      border: '1px solid var(--fg-border-subtle)',
+                      color: 'var(--fg-text-secondary)',
+                    }}
+                  >
+                    <ChevronDown className={`w-3.5 h-3.5 ${loadingMoreBing ? 'animate-bounce' : ''}`} />
+                    <span>{loadingMoreBing ? '正在加载更多历史壁纸...' : '加载更多历史壁纸'}</span>
+                  </button>
+                ) : (
+                  <div className="text-[11px] text-center" style={{ color: 'var(--fg-text-muted)' }}>
+                    已展示全部可用历史（共 {bingWallpapers.length} 张，后续每日自动累积归档）
+                  </div>
+                ))}
             </div>
 
-            {/* Custom Local Wallpapers Grid */}
-            {localWallpapers.length > 0 && (
-              <div className="space-y-1.5">
-                <span className="text-[12px]" style={{ color: 'var(--fg-text-secondary)' }}>
-                  已上传本地壁纸（{localWallpapers.length}）
+            {/* Favorited Bing Wallpapers (Saved Locally, Right-click to delete) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[12px]" style={{ color: 'var(--fg-text-secondary)' }}>
+                <span className="flex items-center gap-1.5">
+                  <Heart className="w-3.5 h-3.5" style={{ color: 'var(--fg-error)' }} />
+                  <span>收藏的 Bing 壁纸（{favoritedBingWallpapers.length}）</span>
                 </span>
+                <span className="text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
+                  本地保存 · 右键删除
+                </span>
+              </div>
+              {favoritedBingWallpapers.length > 0 ? (
                 <div className="grid grid-cols-4 gap-2">
-                  {localWallpapers.map((wp) => {
+                  {favoritedBingWallpapers.map((wp) => {
                     const isSelected =
                       config.wallpaper.mode === 'custom' &&
                       (config.wallpaper.selected_id === wp.id || config.wallpaper.selected_url === wp.url);
                     return (
                       <div
                         key={wp.id}
+                        onContextMenu={(e) => openLocalContextMenu(e, wp)}
                         className="group relative aspect-[16/10] rounded-lg overflow-hidden"
                         style={{
                           border: isSelected ? '2px solid var(--fg-primary)' : '1px solid var(--fg-border-subtle)',
@@ -458,23 +675,91 @@ export function SettingsDrawer() {
                       >
                         <button
                           type="button"
-                          onClick={() =>
-                            commitPatch((prev) => ({
-                              ...prev,
-                              wallpaper: {
-                                ...prev.wallpaper,
-                                mode: 'custom',
-                                bing_auto_rotate: false,
-                                selected_id: wp.id,
-                                selected_url: wp.url,
-                              },
-                            }))
-                          }
+                          onClick={() => applyLocalWallpaper(wp)}
                           className="w-full h-full cursor-pointer block"
-                          title={wp.original_name}
+                          title={`${wp.original_name}\n（左键设为壁纸，右键删除本地收藏）`}
                         >
-                          <img src={wp.url} alt={wp.original_name} className="w-full h-full object-cover" />
+                          <img src={wp.url} alt={wp.original_name} loading="lazy" className="w-full h-full object-cover" />
                         </button>
+                        {isSelected && (
+                          <span
+                            className="pointer-events-none absolute top-1 left-1 w-4 h-4 rounded-full flex items-center justify-center"
+                            style={{ backgroundColor: 'var(--fg-primary)', color: 'var(--fg-on-primary)' }}
+                          >
+                            <Check className="w-2.5 h-2.5" strokeWidth={3} />
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void deleteWallpaper(wp.id)}
+                          className="opacity-0 group-hover:opacity-100 absolute top-1 right-1 w-5 h-5 rounded-full flex items-center justify-center cursor-pointer transition-opacity"
+                          style={{
+                            backgroundColor: 'rgba(15, 20, 26, 0.78)',
+                            color: 'var(--fg-error)',
+                          }}
+                          title="删除本地收藏"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className="py-3 px-3 rounded-xl text-[11px] text-center"
+                  style={{
+                    backgroundColor: 'var(--fg-glass-nested-bg)',
+                    color: 'var(--fg-text-muted)',
+                  }}
+                >
+                  在上方 Bing 壁纸上点击鼠标右键即可永久收藏到本地
+                </div>
+              )}
+            </div>
+
+            {/* User Uploaded Local Wallpapers (Right-click to delete) */}
+            {uploadedWallpapers.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[12px]" style={{ color: 'var(--fg-text-secondary)' }}>
+                  <span className="flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5" style={{ color: 'var(--fg-primary)' }} />
+                    <span>自己上传的壁纸（{uploadedWallpapers.length}）</span>
+                  </span>
+                  <span className="text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
+                    本地保存 · 右键删除
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {uploadedWallpapers.map((wp) => {
+                    const isSelected =
+                      config.wallpaper.mode === 'custom' &&
+                      (config.wallpaper.selected_id === wp.id || config.wallpaper.selected_url === wp.url);
+                    return (
+                      <div
+                        key={wp.id}
+                        onContextMenu={(e) => openLocalContextMenu(e, wp)}
+                        className="group relative aspect-[16/10] rounded-lg overflow-hidden"
+                        style={{
+                          border: isSelected ? '2px solid var(--fg-primary)' : '1px solid var(--fg-border-subtle)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => applyLocalWallpaper(wp)}
+                          className="w-full h-full cursor-pointer block"
+                          title={`${wp.original_name}\n（左键设为壁纸，右键删除）`}
+                        >
+                          <img src={wp.url} alt={wp.original_name} loading="lazy" className="w-full h-full object-cover" />
+                        </button>
+                        {isSelected && (
+                          <span
+                            className="pointer-events-none absolute top-1 left-1 w-4 h-4 rounded-full flex items-center justify-center"
+                            style={{ backgroundColor: 'var(--fg-primary)', color: 'var(--fg-on-primary)' }}
+                          >
+                            <Check className="w-2.5 h-2.5" strokeWidth={3} />
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => void deleteWallpaper(wp.id)}
@@ -560,12 +845,8 @@ export function SettingsDrawer() {
                 step={1}
                 value={blur}
                 onChange={(e) => handleBlurLive(Number(e.target.value))}
-                onPointerUp={() =>
-                  commitPatch((prev) => ({ ...prev, wallpaper: { ...prev.wallpaper, blur } }))
-                }
-                onKeyUp={() =>
-                  commitPatch((prev) => ({ ...prev, wallpaper: { ...prev.wallpaper, blur } }))
-                }
+                onPointerUp={commitAllSlidersNow}
+                onKeyUp={commitAllSlidersNow}
                 className="fg-slider"
               />
             </div>
@@ -587,12 +868,8 @@ export function SettingsDrawer() {
                 step={1}
                 value={dim}
                 onChange={(e) => handleDimLive(Number(e.target.value))}
-                onPointerUp={() =>
-                  commitPatch((prev) => ({ ...prev, wallpaper: { ...prev.wallpaper, dim } }))
-                }
-                onKeyUp={() =>
-                  commitPatch((prev) => ({ ...prev, wallpaper: { ...prev.wallpaper, dim } }))
-                }
+                onPointerUp={commitAllSlidersNow}
+                onKeyUp={commitAllSlidersNow}
                 className="fg-slider"
               />
             </div>
@@ -661,12 +938,8 @@ export function SettingsDrawer() {
                 step={2}
                 value={iconSize}
                 onChange={(e) => handleIconSizeLive(Number(e.target.value))}
-                onPointerUp={() =>
-                  commitPatch((prev) => ({ ...prev, card: { ...prev.card, icon_size: iconSize } }))
-                }
-                onKeyUp={() =>
-                  commitPatch((prev) => ({ ...prev, card: { ...prev.card, icon_size: iconSize } }))
-                }
+                onPointerUp={commitAllSlidersNow}
+                onKeyUp={commitAllSlidersNow}
                 className="fg-slider"
               />
             </div>
@@ -688,14 +961,104 @@ export function SettingsDrawer() {
                 step={2}
                 value={borderRadius}
                 onChange={(e) => handleRadiusLive(Number(e.target.value))}
-                onPointerUp={() =>
-                  commitPatch((prev) => ({ ...prev, card: { ...prev.card, border_radius: borderRadius } }))
-                }
-                onKeyUp={() =>
-                  commitPatch((prev) => ({ ...prev, card: { ...prev.card, border_radius: borderRadius } }))
-                }
+                onPointerUp={commitAllSlidersNow}
+                onKeyUp={commitAllSlidersNow}
                 className="fg-slider"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[13px]">
+                <label htmlFor="fg-cols-slider" style={{ color: 'var(--fg-text-primary)' }}>
+                  每排图标数量
+                </label>
+                <span className="fg-mono text-[12px]" style={{ color: 'var(--fg-primary)' }}>
+                  {columns} 个/排
+                </span>
+              </div>
+              <input
+                id="fg-cols-slider"
+                type="range"
+                min={3}
+                max={12}
+                step={1}
+                value={columns}
+                onChange={(e) => handleColumnsLive(Number(e.target.value))}
+                onPointerUp={commitAllSlidersNow}
+                onKeyUp={commitAllSlidersNow}
+                className="fg-slider"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[13px]">
+                <label htmlFor="fg-width-slider" style={{ color: 'var(--fg-text-primary)' }}>
+                  图标区域宽度
+                </label>
+                <span className="fg-mono text-[12px]" style={{ color: 'var(--fg-primary)' }}>
+                  {gridMaxWidth} px
+                </span>
+              </div>
+              <input
+                id="fg-width-slider"
+                type="range"
+                min={560}
+                max={1360}
+                step={20}
+                value={gridMaxWidth}
+                onChange={(e) => handleGridWidthLive(Number(e.target.value))}
+                onPointerUp={commitAllSlidersNow}
+                onKeyUp={commitAllSlidersNow}
+                className="fg-slider"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[12px]">
+                  <label htmlFor="fg-gapx-slider" style={{ color: 'var(--fg-text-primary)' }}>
+                    水平间距
+                  </label>
+                  <span className="fg-mono text-[11px]" style={{ color: 'var(--fg-primary)' }}>
+                    {gapX} px
+                  </span>
+                </div>
+                <input
+                  id="fg-gapx-slider"
+                  type="range"
+                  min={8}
+                  max={64}
+                  step={2}
+                  value={gapX}
+                  onChange={(e) => handleGapXLive(Number(e.target.value))}
+                  onPointerUp={commitAllSlidersNow}
+                  onKeyUp={commitAllSlidersNow}
+                  className="fg-slider"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[12px]">
+                  <label htmlFor="fg-gapy-slider" style={{ color: 'var(--fg-text-primary)' }}>
+                    垂直间距
+                  </label>
+                  <span className="fg-mono text-[11px]" style={{ color: 'var(--fg-primary)' }}>
+                    {gapY} px
+                  </span>
+                </div>
+                <input
+                  id="fg-gapy-slider"
+                  type="range"
+                  min={8}
+                  max={64}
+                  step={2}
+                  value={gapY}
+                  onChange={(e) => handleGapYLive(Number(e.target.value))}
+                  onPointerUp={commitAllSlidersNow}
+                  onKeyUp={commitAllSlidersNow}
+                  className="fg-slider"
+                />
+              </div>
             </div>
 
             <div className="space-y-2 pt-1">
@@ -1035,6 +1398,98 @@ export function SettingsDrawer() {
           </section>
         </div>
       </aside>
+
+      {/* Right-Click Context Menu for Bing & Local Wallpapers */}
+      {contextMenu && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              role="menu"
+              onMouseDown={(e) => e.stopPropagation()}
+              className="fg-glass-modal fixed z-[70] min-w-[192px] rounded-xl p-1.5 shadow-2xl text-[12px]"
+              style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+            >
+              {contextMenu.kind === 'bing' ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      applyBingWallpaper(contextMenu.wp);
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg flex items-center gap-2 text-left cursor-pointer transition-colors hover:bg-white/10"
+                    style={{ color: 'var(--fg-text-primary)' }}
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--fg-primary)' }} />
+                    <span>设为当前壁纸</span>
+                  </button>
+                  {contextMenu.favRecord ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const targetId = contextMenu.favRecord!.id;
+                        setContextMenu(null);
+                        void deleteWallpaper(targetId);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg flex items-center gap-2 text-left cursor-pointer transition-colors hover:bg-white/10"
+                      style={{ color: 'var(--fg-error)' }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>取消收藏（删除本地）</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const targetWp = contextMenu.wp;
+                        setContextMenu(null);
+                        void handleFavoriteBing(targetWp);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg flex items-center gap-2 text-left cursor-pointer transition-colors hover:bg-white/10"
+                      style={{ color: 'var(--fg-text-primary)' }}
+                    >
+                      <Heart className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--fg-error)' }} />
+                      <span>收藏到本地列表</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      applyLocalWallpaper(contextMenu.wp);
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg flex items-center gap-2 text-left cursor-pointer transition-colors hover:bg-white/10"
+                    style={{ color: 'var(--fg-text-primary)' }}
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--fg-primary)' }} />
+                    <span>设为当前壁纸</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const targetId = contextMenu.wp.id;
+                      setContextMenu(null);
+                      void deleteWallpaper(targetId);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg flex items-center gap-2 text-left cursor-pointer transition-colors hover:bg-white/10"
+                    style={{ color: 'var(--fg-error)' }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{contextMenu.wp.source === 'bing_favorite' ? '删除本地收藏' : '删除本地壁纸'}</span>
+                  </button>
+                </>
+              )}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

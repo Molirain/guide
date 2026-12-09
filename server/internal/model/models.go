@@ -20,10 +20,13 @@ type WallpaperConfig struct {
 }
 
 type CardConfig struct {
-	IconSize     int  `json:"icon_size"`     // 40 - 88 px
-	BorderRadius int  `json:"border_radius"` // 4 - 28 px
+	IconSize     int  `json:"icon_size"`      // 40 - 88 px
+	BorderRadius int  `json:"border_radius"`  // 4 - 28 px
 	ShowSiteName bool `json:"show_site_name"`
-	Columns      int  `json:"columns"` // 4 - 8
+	Columns      int  `json:"columns"`        // 3 - 12
+	GridMaxWidth int  `json:"grid_max_width"` // 560 - 1360 px
+	GapX         int  `json:"gap_x"`          // 8 - 64 px
+	GapY         int  `json:"gap_y"`          // 8 - 64 px
 }
 
 type SearchConfig struct {
@@ -85,6 +88,9 @@ func DefaultAppConfig() AppConfig {
 			BorderRadius: 16,
 			ShowSiteName: true,
 			Columns:      6,
+			GridMaxWidth: 840,
+			GapX:         20,
+			GapY:         24,
 		},
 		Search: SearchConfig{
 			DefaultEngine:      "bing",
@@ -168,7 +174,7 @@ type Countdown struct {
 	UpdatedAt  int64  `json:"updated_at"`
 }
 
-// Wallpaper represents metadata for a locally uploaded wallpaper image.
+// Wallpaper represents metadata for a locally stored wallpaper image (user upload or favorited Bing wallpaper).
 type Wallpaper struct {
 	ID           string `json:"id"`
 	Filename     string `json:"filename"`
@@ -176,6 +182,8 @@ type Wallpaper struct {
 	MimeType     string `json:"mime_type"`
 	SizeBytes    int64  `json:"size_bytes"`
 	URL          string `json:"url"`
+	Source       string `json:"source"`               // "upload" | "bing_favorite"
+	SourceURL    string `json:"source_url,omitempty"` // Original Bing image URL for deduplication
 	CreatedAt    int64  `json:"created_at"`
 }
 

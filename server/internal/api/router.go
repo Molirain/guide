@@ -88,6 +88,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		v1.GET("/bing/wallpapers", wallpaperH.ListBing)
 		v1.GET("/wallpapers", wallpaperH.ListLocal)
 		v1.POST("/wallpapers/upload", adminGuard, wallpaperH.Upload)
+		v1.POST("/wallpapers/favorite-bing", adminGuard, wallpaperH.FavoriteBing)
 		v1.DELETE("/wallpapers/:id", adminGuard, wallpaperH.Delete)
 
 		// Favicon Fetch & Disk Cache

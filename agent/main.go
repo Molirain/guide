@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -59,6 +63,9 @@ type agentConfig struct {
 	Mode        string // "ws" | "http"
 	PingTarget  string // host:port for TCP RTT probe (defaults to server host:port)
 	DiskPath    string
+	ClientCert  string // PEM client certificate path for mTLS
+	ClientKey   string // PEM client private key path for mTLS
+	CACert      string // Optional custom CA bundle PEM path
 	InsecureTLS bool
 }
 
@@ -256,26 +263,27 @@ func main() {
 	col := newCollector(cfg.DiskPath)
 	col.startLatencyProber(ctx, pingTarget)
 
-	httpClient := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureTLS},
-		},
+	tlsMgr, err := newTLSManager(cfg)
+	if err != nil {
+		log.Fatalf("invalid TLS/mTLS configuration: %v", err)
 	}
+	tlsMgr.StartWatcher(ctx)
 
-	log.Printf("FocusGuide Agent v%s started (os=%s/%s, cores=%d, mode=%s, interval=%s, disk=%s, ping=%s)",
-		version, col.osName, col.arch, col.cores, cfg.Mode, cfg.Interval, cfg.DiskPath, pingTarget)
+	log.Printf("FocusGuide Agent v%s started (os=%s/%s, cores=%d, mode=%s, interval=%s, disk=%s, ping=%s, mtls=%t, custom_ca=%t)",
+		version, col.osName, col.arch, col.cores, cfg.Mode, cfg.Interval, cfg.DiskPath, pingTarget, cfg.ClientCert != "", cfg.CACert != "")
 
 	if cfg.Mode == "http" {
-		runHTTPLoop(ctx, parsedServer, cfg, col, httpClient)
+		runHTTPLoop(ctx, parsedServer, cfg, col, tlsMgr)
 	} else {
-		runWSLoop(ctx, parsedServer, cfg, col, httpClient)
+		runWSLoop(ctx, parsedServer, cfg, col, tlsMgr)
 	}
 
 	log.Println("FocusGuide Agent stopped cleanly")
 }
 
-func runWSLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *collector, httpClient *http.Client) {
+var errCertReloaded = errors.New("tls certificates reloaded")
+
+func runWSLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *collector, tlsMgr *tlsManager) {
 	wsScheme := "ws"
 	if serverURL.Scheme == "https" {
 		wsScheme = "wss"
@@ -291,9 +299,16 @@ func runWSLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *co
 			return
 		}
 
+		// Ensure latest certificates/CA are picked up before every dial attempt.
+		if reloaded, err := tlsMgr.ReloadIfChanged(false); err != nil {
+			log.Printf("certificate reload warning (keeping previous valid config): %v", err)
+		} else if reloaded {
+			log.Printf("reloaded updated TLS/mTLS certificates from disk")
+		}
+
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		conn, _, err := websocket.Dial(dialCtx, wsEndpoint, &websocket.DialOptions{
-			HTTPClient: httpClient,
+			HTTPClient: tlsMgr.HTTPClient(),
 			HTTPHeader: http.Header{
 				"Authorization": []string{"Bearer " + cfg.Token},
 				"User-Agent":    []string{"FocusGuide-Agent/" + version},
@@ -313,7 +328,11 @@ func runWSLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *co
 		log.Printf("connected to %s://%s/api/v1/agent/ws", wsScheme, serverURL.Host)
 		backoff = time.Second
 
-		if err := streamWSSamples(ctx, conn, cfg.Interval, col); err != nil && ctx.Err() == nil {
+		if err := streamWSSamples(ctx, conn, cfg.Interval, col, tlsMgr.ReloadSignal()); err != nil && ctx.Err() == nil {
+			if errors.Is(err, errCertReloaded) {
+				log.Printf("reconnecting websocket immediately to apply rotated TLS/mTLS certificates")
+				continue
+			}
 			log.Printf("ws stream disconnected (%v); reconnecting in %s", err, backoff)
 			if !sleepCtx(ctx, backoff) {
 				return
@@ -323,7 +342,7 @@ func runWSLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *co
 	}
 }
 
-func streamWSSamples(ctx context.Context, conn *websocket.Conn, interval time.Duration, col *collector) error {
+func streamWSSamples(ctx context.Context, conn *websocket.Conn, interval time.Duration, col *collector, reloadCh <-chan struct{}) error {
 	defer func() { _ = conn.CloseNow() }()
 
 	// Background read loop handles ping/pong and detects remote close immediately.
@@ -359,6 +378,9 @@ func streamWSSamples(ctx context.Context, conn *websocket.Conn, interval time.Du
 		case <-ctx.Done():
 			_ = conn.Close(websocket.StatusNormalClosure, "shutdown")
 			return nil
+		case <-reloadCh:
+			_ = conn.Close(websocket.StatusGoingAway, "tls cert reload")
+			return errCertReloaded
 		case err := <-readErrCh:
 			return err
 		case <-ticker.C:
@@ -369,7 +391,7 @@ func streamWSSamples(ctx context.Context, conn *websocket.Conn, interval time.Du
 	}
 }
 
-func runHTTPLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *collector, httpClient *http.Client) {
+func runHTTPLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *collector, tlsMgr *tlsManager) {
 	endpoint := strings.TrimRight(serverURL.String(), "/") + "/api/v1/agent/report"
 	ticker := time.NewTicker(cfg.Interval)
 	defer ticker.Stop()
@@ -390,7 +412,7 @@ func runHTTPLoop(ctx context.Context, serverURL *url.URL, cfg agentConfig, col *
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", "FocusGuide-Agent/"+version)
 
-		resp, err := httpClient.Do(req)
+		resp, err := tlsMgr.HTTPClient().Do(req)
 		if err != nil {
 			log.Printf("http report failed: %v", err)
 			return
@@ -439,6 +461,9 @@ func parseFlags() agentConfig {
 	modeFlag := flag.String("mode", defaultMode, "Transport mode: ws (default) or http")
 	pingFlag := flag.String("ping-target", strings.TrimSpace(os.Getenv("FOCUSGUIDE_PING_TARGET")), "Optional TCP ping target host:port (defaults to server host)")
 	diskFlag := flag.String("disk-path", firstNonEmpty(os.Getenv("FOCUSGUIDE_DISK_PATH"), defaultDisk), "Root partition path to monitor")
+	clientCertFlag := flag.String("client-cert", strings.TrimSpace(os.Getenv("FOCUSGUIDE_CLIENT_CERT")), "Path to PEM client certificate for mTLS")
+	clientKeyFlag := flag.String("client-key", strings.TrimSpace(os.Getenv("FOCUSGUIDE_CLIENT_KEY")), "Path to PEM client private key for mTLS")
+	caCertFlag := flag.String("ca-cert", strings.TrimSpace(os.Getenv("FOCUSGUIDE_CA_CERT")), "Optional path to custom CA certificate PEM")
 	insecureFlag := flag.Bool("insecure", defaultInsecure, "Skip TLS certificate verification")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
@@ -465,8 +490,207 @@ func parseFlags() agentConfig {
 		Mode:        mode,
 		PingTarget:  strings.TrimSpace(*pingFlag),
 		DiskPath:    strings.TrimSpace(*diskFlag),
+		ClientCert:  strings.TrimSpace(*clientCertFlag),
+		ClientKey:   strings.TrimSpace(*clientKeyFlag),
+		CACert:      strings.TrimSpace(*caCertFlag),
 		InsecureTLS: *insecureFlag,
 	}
+}
+
+func buildTLSConfig(cfg agentConfig) (*tls.Config, error) {
+	tlsCfg := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: cfg.InsecureTLS,
+	}
+
+	hasCert := cfg.ClientCert != ""
+	hasKey := cfg.ClientKey != ""
+	if hasCert != hasKey {
+		return nil, fmt.Errorf("both --client-cert and --client-key must be specified together for mTLS")
+	}
+	if hasCert && hasKey {
+		initialCert, err := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
+		if err != nil {
+			return nil, fmt.Errorf("load mTLS client keypair (%s, %s): %w", cfg.ClientCert, cfg.ClientKey, err)
+		}
+		var certMu sync.Mutex
+		cachedCert := initialCert
+		// Reload certificate pair on each TLS handshake so renewed client certs work seamlessly on reconnect.
+		tlsCfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			certMu.Lock()
+			defer certMu.Unlock()
+			if reloaded, err := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey); err == nil {
+				cachedCert = reloaded
+			}
+			out := cachedCert
+			return &out, nil
+		}
+	}
+
+	if cfg.CACert != "" {
+		caPEM, err := os.ReadFile(cfg.CACert)
+		if err != nil {
+			return nil, fmt.Errorf("read --ca-cert %s: %w", cfg.CACert, err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("parse --ca-cert %s: no valid PEM certificates found", cfg.CACert)
+		}
+		tlsCfg.RootCAs = pool
+	}
+
+	return tlsCfg, nil
+}
+
+// tlsManager owns the live HTTP client / TLS config and supports hot-reloading both
+// mTLS client keypairs and custom CA bundles (including multi-CA rotation bundles)
+// on file changes (polled every 30s) or on SIGHUP (`systemctl reload focusguide-agent`).
+type tlsManager struct {
+	cfg         agentConfig
+	mu          sync.RWMutex
+	fingerprint string
+	tlsConfig   *tls.Config
+	httpClient  *http.Client
+	reloadCh    chan struct{}
+}
+
+func newTLSManager(cfg agentConfig) (*tlsManager, error) {
+	tlsCfg, err := buildTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	fp, _ := computeCertFingerprint(cfg)
+	return &tlsManager{
+		cfg:         cfg,
+		fingerprint: fp,
+		tlsConfig:   tlsCfg,
+		httpClient:  newAgentHTTPClient(tlsCfg),
+		reloadCh:    make(chan struct{}, 1),
+	}, nil
+}
+
+func newAgentHTTPClient(tlsCfg *tls.Config) *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: tlsCfg,
+		},
+	}
+}
+
+func (m *tlsManager) HTTPClient() *http.Client {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.httpClient
+}
+
+func (m *tlsManager) TLSConfig() *tls.Config {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.tlsConfig.Clone()
+}
+
+func (m *tlsManager) ReloadSignal() <-chan struct{} {
+	return m.reloadCh
+}
+
+func (m *tlsManager) hasCertFiles() bool {
+	return m.cfg.ClientCert != "" || m.cfg.CACert != ""
+}
+
+// ReloadIfChanged re-reads client cert/key and CA bundle from disk when files changed (or force=true).
+// If new files are mid-copy or invalid, it keeps the last valid TLS config active and returns an error.
+func (m *tlsManager) ReloadIfChanged(force bool) (bool, error) {
+	if !m.hasCertFiles() {
+		return false, nil
+	}
+	fp, err := computeCertFingerprint(m.cfg)
+	if err != nil {
+		return false, err
+	}
+
+	m.mu.RLock()
+	same := fp == m.fingerprint
+	m.mu.RUnlock()
+	if !force && same {
+		return false, nil
+	}
+
+	nextTLS, err := buildTLSConfig(m.cfg)
+	if err != nil {
+		return false, err
+	}
+	nextClient := newAgentHTTPClient(nextTLS)
+
+	m.mu.Lock()
+	oldClient := m.httpClient
+	m.tlsConfig = nextTLS
+	m.httpClient = nextClient
+	m.fingerprint = fp
+	m.mu.Unlock()
+
+	if oldClient != nil {
+		oldClient.CloseIdleConnections()
+	}
+	select {
+	case m.reloadCh <- struct{}{}:
+	default:
+	}
+	return true, nil
+}
+
+func (m *tlsManager) StartWatcher(ctx context.Context) {
+	if !m.hasCertFiles() {
+		return
+	}
+	sighupCh, stopSig := notifyReloadSignal()
+	go func() {
+		defer stopSig()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sighupCh:
+				reloaded, err := m.ReloadIfChanged(true)
+				if err != nil {
+					log.Printf("SIGHUP certificate reload failed (keeping active certs): %v", err)
+				} else if reloaded {
+					log.Printf("reloaded TLS/mTLS certificates via SIGHUP")
+				}
+			case <-ticker.C:
+				reloaded, err := m.ReloadIfChanged(false)
+				if err != nil {
+					log.Printf("certificate hot-reload skipped (keeping active certs): %v", err)
+				} else if reloaded {
+					log.Printf("detected updated TLS/mTLS certificate files on disk; hot-reloaded")
+				}
+			}
+		}
+	}()
+}
+
+func computeCertFingerprint(cfg agentConfig) (string, error) {
+	h := sha256.New()
+	for _, p := range []string{cfg.ClientCert, cfg.ClientKey, cfg.CACert} {
+		if p == "" {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(data)
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func resolvePingTarget(explicit string, serverURL *url.URL) string {

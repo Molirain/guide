@@ -17,6 +17,7 @@ import {
   formatSpeedFull,
   formatUptime,
 } from '@/lib/format';
+import { REGION_PRESETS, RegionFlag } from '@/lib/regionFlag';
 import type { MetricHistoryPoint, NodeTelemetry, ProbeNode } from '@/types';
 
 function Sparkline({ history, offline }: { history: MetricHistoryPoint[]; offline: boolean }) {
@@ -178,13 +179,14 @@ function NodeCard({ node }: { node: NodeTelemetry }) {
         <div className="flex items-center gap-1.5 shrink-0">
           {node.region && (
             <span
-              className="px-2 py-0.5 rounded-full text-[11px]"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px]"
               style={{
                 backgroundColor: 'var(--fg-track-bg)',
                 color: 'var(--fg-text-secondary)',
               }}
             >
-              {node.region}
+              <RegionFlag region={node.region} />
+              <span>{node.region}</span>
             </span>
           )}
           {node.os && (
@@ -358,7 +360,7 @@ export function TelemetryModal() {
 
   const buildDeploySnippet = (token: string) => {
     const base = window.location.origin;
-    return `curl -fsSL ${base}/api/v1/agent/report -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" -d '{"cpu_usage":12.5,"mem_used":1073741824,"mem_total":4294967296,"disk_used":10737418240,"disk_total":53687091200,"net_in_speed":1048576,"net_out_speed":524288,"load_1":0.32,"uptime":86400,"latency_ms":24}'`;
+    return `focusguide-agent --server ${base} --token ${token} --interval 2s\n# 如服务端开启 mTLS，追加参数：--client-cert /etc/focusguide/client.crt --client-key /etc/focusguide/client.key`;
   };
 
   const copyText = async (key: string, text: string) => {
@@ -564,18 +566,29 @@ export function TelemetryModal() {
                       color: 'var(--fg-text-strong)',
                     }}
                   />
-                  <input
-                    type="text"
-                    value={newRegion}
-                    onChange={(e) => setNewRegion(e.target.value)}
-                    placeholder="地区（如 JP 东京）"
-                    className="rounded-lg px-3 py-2 text-[13px] outline-none"
-                    style={{
-                      backgroundColor: 'var(--fg-glass-base-bg)',
-                      border: '1px solid var(--fg-border-subtle)',
-                      color: 'var(--fg-text-strong)',
-                    }}
-                  />
+                  <div className="relative flex items-center">
+                    <span className="absolute left-2.5 pointer-events-none flex items-center">
+                      <RegionFlag region={newRegion} />
+                    </span>
+                    <input
+                      type="text"
+                      list="fg-region-presets"
+                      value={newRegion}
+                      onChange={(e) => setNewRegion(e.target.value)}
+                      placeholder="地区（如 JP 东京 / HK 香港）"
+                      className="w-full rounded-lg pl-9 pr-3 py-2 text-[13px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--fg-glass-base-bg)',
+                        border: '1px solid var(--fg-border-subtle)',
+                        color: 'var(--fg-text-strong)',
+                      }}
+                    />
+                    <datalist id="fg-region-presets">
+                      {REGION_PRESETS.map((r) => (
+                        <option key={r} value={r} />
+                      ))}
+                    </datalist>
+                  </div>
                   <input
                     type="text"
                     value={newOS}
@@ -618,7 +631,7 @@ export function TelemetryModal() {
                   <div className="flex items-center justify-between text-[13px] font-medium" style={{ color: 'var(--fg-primary)' }}>
                     <span className="flex items-center gap-1.5">
                       <Terminal className="w-4 h-4" />
-                      <span>已创建节点「{justCreatedNode.name}」— 复制上报测试命令或 Token</span>
+                      <span>已创建节点「{justCreatedNode.name}」— 复制探针启动命令或 Token</span>
                     </span>
                     <button
                       type="button"
@@ -627,7 +640,7 @@ export function TelemetryModal() {
                       style={{ backgroundColor: 'var(--fg-glass-base-bg)', color: 'var(--fg-text-strong)' }}
                     >
                       {copiedId === 'new-cmd' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      <span>复制一行测试上报命令</span>
+                      <span>复制探针命令</span>
                     </button>
                   </div>
                   <pre
@@ -670,8 +683,10 @@ export function TelemetryModal() {
                             <span className="text-[14px] font-medium truncate" style={{ color: 'var(--fg-text-strong)' }}>
                               {n.name}
                             </span>
-                            <span className="text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
-                              {n.group_name} · {n.region || '--'} · {n.os || '--'}
+                            <span className="text-[11px] inline-flex items-center gap-1.5" style={{ color: 'var(--fg-text-muted)' }}>
+                              <span>{n.group_name} ·</span>
+                              {n.region && <RegionFlag region={n.region} className="w-[15px] h-[10px]" />}
+                              <span>{n.region || '--'} · {n.os || '--'}</span>
                             </span>
                           </div>
                           {n.token && (

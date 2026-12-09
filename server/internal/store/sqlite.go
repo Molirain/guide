@@ -125,6 +125,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			mime_type TEXT NOT NULL,
 			size_bytes INTEGER NOT NULL,
 			url TEXT NOT NULL,
+			source TEXT NOT NULL DEFAULT 'upload',
+			source_url TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS nodes (
@@ -144,6 +146,46 @@ func (s *Store) migrate(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("exec migration: %w", err)
 		}
+	}
+
+	// Forward-compatible column migrations for existing databases.
+	if err := s.ensureColumn(ctx, "wallpapers", "source", "TEXT NOT NULL DEFAULT 'upload'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "wallpapers", "source_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(ctx context.Context, table, column, definition string) error {
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			exists = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, definition)); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
 	}
 	return nil
 }

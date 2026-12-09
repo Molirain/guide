@@ -302,6 +302,10 @@ func TestBookmarksFolderReorderAndExportImport(t *testing.T) {
 	}
 	bundle.Config.Theme = "light"
 	bundle.Config.Wallpaper.Blur = 18
+	bundle.Config.Card.Columns = 8
+	bundle.Config.Card.GridMaxWidth = 1040
+	bundle.Config.Card.GapX = 28
+	bundle.Config.Card.GapY = 32
 
 	rec, importEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/import", bundle, nil)
 	if rec.Code != http.StatusOK {
@@ -309,7 +313,9 @@ func TestBookmarksFolderReorderAndExportImport(t *testing.T) {
 	}
 	var imported model.ExportBundle
 	_ = json.Unmarshal(importEnv.Data, &imported)
-	if imported.Config.Theme != "light" || imported.Config.Wallpaper.Blur != 18 {
+	if imported.Config.Theme != "light" || imported.Config.Wallpaper.Blur != 18 ||
+		imported.Config.Card.Columns != 8 || imported.Config.Card.GridMaxWidth != 1040 ||
+		imported.Config.Card.GapX != 28 || imported.Config.Card.GapY != 32 {
 		t.Fatalf("imported config mismatch: %+v", imported.Config)
 	}
 }
@@ -390,11 +396,23 @@ func (pipeAddr) String() string  { return "inmem-pipe" }
 func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 	env := setupTestEnv(t, "")
 
-	// 1. Mock Bing upstream via in-memory RoundTripper and assert 6h cache avoids duplicate requests.
+	// 1. Mock Bing upstream via in-memory RoundTripper and assert 6h cache avoids duplicate requests,
+	// while ?more=true loads extended history and merges cleanly.
 	var bingHits atomic.Int32
 	bingClient := &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(req.URL.Path, "/th") {
+				return httpResp(http.StatusOK, "image/png", tinyPNG, req), nil
+			}
 			bingHits.Add(1)
+			if strings.Contains(req.URL.RawQuery, "idx=7") {
+				return httpResp(
+					http.StatusOK,
+					"application/json",
+					[]byte(`{"images":[{"startdate":"20261201","enddate":"20261202","url":"/th?id=OHR.Forest_1920x1080.jpg","urlbase":"/th?id=OHR.Forest","title":"Nordic Forest","copyright":"Forest (© Bing)"}]}`),
+					req,
+				), nil
+			}
 			return httpResp(
 				http.StatusOK,
 				"application/json",
@@ -415,11 +433,65 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 		t.Fatalf("expected 1 upstream bing call due to cache, got %d", bingHits.Load())
 	}
 	var bingData struct {
-		Items []model.BingWallpaper `json:"items"`
+		Items   []model.BingWallpaper `json:"items"`
+		HasMore bool                  `json:"has_more"`
 	}
 	_ = json.Unmarshal(bingEnv.Data, &bingData)
-	if len(bingData.Items) != 1 || !strings.HasPrefix(bingData.Items[0].URL, "https://www.bing.com/") {
-		t.Fatalf("unexpected bing items: %+v", bingData.Items)
+	if len(bingData.Items) != 1 || !strings.HasPrefix(bingData.Items[0].URL, "https://www.bing.com/") || !bingData.HasMore {
+		t.Fatalf("unexpected bing items: %+v (has_more=%v)", bingData.Items, bingData.HasMore)
+	}
+
+	// Load more history merges older batch and persists.
+	moreRec, moreEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/bing/wallpapers?more=true", nil, nil)
+	if moreRec.Code != http.StatusOK {
+		t.Fatalf("bing more history failed: %d %s", moreRec.Code, moreRec.Body.String())
+	}
+	var moreData struct {
+		Items   []model.BingWallpaper `json:"items"`
+		HasMore bool                  `json:"has_more"`
+	}
+	_ = json.Unmarshal(moreEnv.Data, &moreData)
+	if len(moreData.Items) != 2 || moreData.HasMore {
+		t.Fatalf("expected 2 merged bing items with has_more=false, got %d (has_more=%v)", len(moreData.Items), moreData.HasMore)
+	}
+
+	// Favorite a Bing wallpaper locally (saved to disk + deduplicated on repeat + blocks non-Bing SSRF).
+	favBingRec, favBingEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/wallpapers/favorite-bing", map[string]any{
+		"url":        bingData.Items[0].URL,
+		"uhd_url":    bingData.Items[0].UHDURL,
+		"title":      bingData.Items[0].Title,
+		"start_date": bingData.Items[0].StartDate,
+	}, nil)
+	if favBingRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 favorite bing, got %d %s", favBingRec.Code, favBingRec.Body.String())
+	}
+	var favWP model.Wallpaper
+	_ = json.Unmarshal(favBingEnv.Data, &favWP)
+	if favWP.Source != "bing_favorite" || !strings.HasPrefix(favWP.URL, "/uploads/wallpapers/") {
+		t.Fatalf("unexpected bing_favorite wallpaper: %+v", favWP)
+	}
+	// Duplicate favorite returns existing record idempotently.
+	favDupRec, favDupEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/wallpapers/favorite-bing", map[string]any{
+		"url":     bingData.Items[0].URL,
+		"uhd_url": bingData.Items[0].UHDURL,
+		"title":   bingData.Items[0].Title,
+	}, nil)
+	var favDupWP model.Wallpaper
+	_ = json.Unmarshal(favDupEnv.Data, &favDupWP)
+	if favDupRec.Code != http.StatusOK || favDupWP.ID != favWP.ID {
+		t.Fatalf("expected idempotent 200 duplicate favorite, got %d %+v", favDupRec.Code, favDupWP)
+	}
+	// Non-Bing host must be rejected.
+	ssrfRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/wallpapers/favorite-bing", map[string]any{
+		"url": "https://evil.example.com/pwn.jpg",
+	}, nil)
+	if ssrfRec.Code != http.StatusBadGateway {
+		t.Fatalf("expected non-Bing URL rejection, got %d", ssrfRec.Code)
+	}
+	// Delete favorited Bing wallpaper cleanly.
+	delFavRec, _ := doJSON(t, env.router, http.MethodDelete, "/api/v1/wallpapers/"+favWP.ID, nil, nil)
+	if delFavRec.Code != http.StatusOK {
+		t.Fatalf("delete favorited bing wallpaper failed: %d", delFavRec.Code)
 	}
 
 	// 2. Upload valid PNG wallpaper + serve static + reject invalid MIME + delete.

@@ -28,7 +28,10 @@ export interface CardConfig {
   icon_size: number; // 40 - 88 px
   border_radius: number; // 4 - 28 px
   show_site_name: boolean;
-  columns: number; // 4 - 8
+  columns: number; // 3 - 12
+  grid_max_width: number; // 560 - 1360 px
+  gap_x: number; // 8 - 64 px
+  gap_y: number; // 8 - 64 px
 }
 
 export interface SearchConfig {
@@ -116,6 +119,8 @@ export interface Wallpaper {
   mime_type: string;
   size_bytes: number;
   url: string;
+  source?: 'upload' | 'bing_favorite';
+  source_url?: string;
   created_at: number;
 }
 
@@ -233,6 +238,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     border_radius: 16,
     show_site_name: true,
     columns: 6,
+    grid_max_width: 840,
+    gap_x: 20,
+    gap_y: 24,
   },
   search: {
     default_engine: 'bing',
