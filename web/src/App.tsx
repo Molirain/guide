@@ -1,25 +1,43 @@
-import { useEffect, useRef } from 'react';
+import { Suspense, lazy, useEffect, useRef } from 'react';
 import { WallpaperLayer } from '@/components/WallpaperLayer';
 import { TopStatusBar } from '@/components/TopStatusBar';
 import { HeroClock } from '@/components/HeroClock';
 import { SearchBar } from '@/components/SearchBar';
 import { BookmarkGrid } from '@/components/BookmarkGrid';
 import { ProductivityDock } from '@/components/ProductivityDock';
-import { FolderModal } from '@/components/FolderModal';
-import { TelemetryModal } from '@/components/TelemetryModal';
-import { SettingsDrawer } from '@/components/SettingsDrawer';
-import { BookmarkWidgetModal } from '@/components/BookmarkWidgetModal';
-import { AuthModal } from '@/components/AuthModal';
 import { Toast } from '@/components/Toast';
 import { useTelemetrySocket } from '@/hooks/useTelemetrySocket';
 import { useGlobalHotkeys } from '@/hooks/useGlobalHotkeys';
 import { applyAppearanceConfig, attachSystemThemeListener } from '@/lib/appearance';
+import { syncMissingFavicons } from '@/lib/faviconSync';
 import { useAppStore } from '@/store/useAppStore';
+
+// Code-split secondary drawers & modals so initial New Tab bundle stays ultra-light
+const FolderModal = lazy(() =>
+  import('@/components/FolderModal').then((m) => ({ default: m.FolderModal })),
+);
+const TelemetryModal = lazy(() => import('@/components/TelemetryModal'));
+const SettingsDrawer = lazy(() =>
+  import('@/components/SettingsDrawer').then((m) => ({ default: m.SettingsDrawer })),
+);
+const BookmarkWidgetModal = lazy(() =>
+  import('@/components/BookmarkWidgetModal').then((m) => ({ default: m.BookmarkWidgetModal })),
+);
+const AuthModal = lazy(() =>
+  import('@/components/AuthModal').then((m) => ({ default: m.AuthModal })),
+);
 
 export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const config = useAppStore((s) => s.config);
+  const bookmarks = useAppStore((s) => s.bookmarks);
+  const authStatus = useAppStore((s) => s.authStatus);
   const zenMode = useAppStore((s) => s.zenMode);
+  const openFolderId = useAppStore((s) => s.openFolderId);
+  const telemetryModalOpen = useAppStore((s) => s.telemetryModalOpen);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const bookmarkModalOpen = useAppStore((s) => s.bookmarkModal.open);
+  const authModalOpen = useAppStore((s) => s.authModalOpen);
   const hydrateFromServer = useAppStore((s) => s.hydrateFromServer);
 
   // Sync CSS variables immediately from hydrated SWR snapshot & follow OS theme
@@ -32,6 +50,16 @@ export function App() {
     void hydrateFromServer();
     return detachTheme;
   }, [hydrateFromServer]);
+
+  // Silently heal missing server favicon caches (e.g. sites blocked from server) using visitor's browser network
+  useEffect(() => {
+    const canWrite = !authStatus.auth_required || authStatus.authenticated;
+    if (!canWrite || bookmarks.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void syncMissingFavicons(bookmarks, canWrite);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [bookmarks, authStatus.auth_required, authStatus.authenticated]);
 
   useTelemetrySocket();
   useGlobalHotkeys(searchInputRef);
@@ -62,12 +90,14 @@ export function App() {
       {/* Bottom-Right Collapsible Pomodoro & Todo/Notes Dock */}
       <ProductivityDock />
 
-      {/* Glassmorphism Overlays & Slide-Over Drawer */}
-      <FolderModal />
-      <TelemetryModal />
-      <SettingsDrawer />
-      <BookmarkWidgetModal />
-      <AuthModal />
+      {/* On-demand Lazy-Loaded Glassmorphism Overlays & Slide-Over Drawer */}
+      <Suspense fallback={null}>
+        {openFolderId && <FolderModal />}
+        {telemetryModalOpen && <TelemetryModal />}
+        {settingsOpen && <SettingsDrawer />}
+        {bookmarkModalOpen && <BookmarkWidgetModal />}
+        {authModalOpen && <AuthModal />}
+      </Suspense>
       <Toast />
     </div>
   );

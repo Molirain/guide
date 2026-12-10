@@ -65,6 +65,7 @@ export interface WidgetsConfig {
 }
 
 export interface AppConfig {
+  site_title: string;
   theme: ThemeMode;
   wallpaper: WallpaperConfig;
   card: CardConfig;
@@ -141,9 +142,16 @@ export interface ProbeNode {
   group_name: string;
   region: string;
   os: string;
+  sort_order?: number;
   status?: 'online' | 'offline';
   created_at: number;
   updated_at: number;
+}
+
+export interface NodeReorderItem {
+  id: string;
+  group_name?: string;
+  sort_order: number;
 }
 
 export interface ExportBundle {
@@ -244,6 +252,7 @@ export interface NodeTelemetry {
   region: string;
   os: string;
   arch?: string;
+  sort_order?: number;
   status: 'online' | 'offline';
   is_mock?: boolean;
   last_seen: number;
@@ -266,6 +275,7 @@ export interface TelemetryBroadcast {
   type: string;
   timestamp: number;
   summary: TelemetrySummary;
+  group_order?: string[];
   nodes: NodeTelemetry[];
 }
 
@@ -282,6 +292,7 @@ export interface WeatherData {
 }
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
+  site_title: 'FocusGuide — 个人极简起始页',
   theme: 'system',
   wallpaper: {
     mode: 'bing',

@@ -3,6 +3,7 @@ import { Calendar, Pencil, Pin, Trash2, Upload, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { SiteIcon } from '@/components/SiteIcon';
 import { daysUntilDate } from '@/lib/format';
+import { syncSingleFavicon } from '@/lib/faviconSync';
 import type { Countdown } from '@/types';
 
 export function BookmarkWidgetModal() {
@@ -74,7 +75,7 @@ export function BookmarkWidgetModal() {
     return /^https?:\/\//i.test(t) ? t : `https://${t}`;
   })();
 
-  const handleAutoFillFromUrl = () => {
+  const handleAutoFillFromUrl = async () => {
     if (!normalizedUrl) return;
     try {
       const host = new URL(normalizedUrl).hostname.replace(/^www\./, '');
@@ -83,7 +84,8 @@ export function BookmarkWidgetModal() {
         setTitle(pretty.charAt(0).toUpperCase() + pretty.slice(1));
       }
       setIconType('auto');
-      showToast('已更新图标实时预览', 'info');
+      const synced = await syncSingleFavicon(normalizedUrl, true);
+      showToast(synced ? '已通过当前浏览器网络拉取并缓存图标到服务端' : '已更新图标实时预览', 'info');
     } catch {
       showToast('请输入合法的网址', 'error');
     }
@@ -145,6 +147,9 @@ export function BookmarkWidgetModal() {
       : await createBookmark(payload);
 
     if (res) {
+      if (iconType === 'auto') {
+        void syncSingleFavicon(cleanUrl, false);
+      }
       showToast(modal.editingBookmark ? '书签已更新' : '书签已添加', 'success');
       closeModal();
     }
@@ -266,7 +271,7 @@ export function BookmarkWidgetModal() {
                   />
                   <button
                     type="button"
-                    onClick={handleAutoFillFromUrl}
+                    onClick={() => void handleAutoFillFromUrl()}
                     className="absolute right-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer"
                     style={{
                       backgroundColor: 'var(--fg-primary-tint)',

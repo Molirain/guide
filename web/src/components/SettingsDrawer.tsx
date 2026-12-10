@@ -91,6 +91,7 @@ export function SettingsDrawer() {
   const showToast = useAppStore((s) => s.showToast);
 
   // Live 60fps local slider drafts (mutate CSS variables directly without triggering app-wide rerenders)
+  const [siteTitle, setSiteTitle] = useState(config.site_title || 'FocusGuide — 个人极简起始页');
   const [blur, setBlur] = useState(config.wallpaper.blur);
   const [dim, setDim] = useState(config.wallpaper.dim);
   const [iconSize, setIconSize] = useState(config.card.icon_size);
@@ -164,6 +165,7 @@ export function SettingsDrawer() {
   }, [contextMenu]);
 
   useEffect(() => {
+    setSiteTitle(config.site_title || 'FocusGuide — 个人极简起始页');
     setBlur(config.wallpaper.blur);
     setDim(config.wallpaper.dim);
     setIconSize(config.card.icon_size);
@@ -183,6 +185,7 @@ export function SettingsDrawer() {
       gapY: config.card.gap_y ?? 26,
     };
   }, [
+    config.site_title,
     config.wallpaper.blur,
     config.wallpaper.dim,
     config.card.icon_size,
@@ -366,6 +369,17 @@ export function SettingsDrawer() {
   const handleThemeChange = (mode: ThemeMode) => {
     applyThemeMode(mode);
     commitPatch((prev) => ({ ...prev, theme: mode }));
+  };
+
+  const commitSiteTitle = () => {
+    const trimmed = siteTitle.trim() || 'FocusGuide — 个人极简起始页';
+    setSiteTitle(trimmed);
+    if (typeof document !== 'undefined') {
+      document.title = trimmed;
+    }
+    if (trimmed !== config.site_title) {
+      commitPatch((prev) => ({ ...prev, site_title: trimmed }));
+    }
   };
 
   const handleToggleSiteName = (show: boolean) => {
@@ -885,6 +899,54 @@ export function SettingsDrawer() {
             >
               外观、卡片与小组件
             </h3>
+
+            {/* Customizable Browser Tab Title */}
+            <div className="space-y-1.5">
+              <label htmlFor="fg-site-title-input" className="block text-[13px]" style={{ color: 'var(--fg-text-primary)' }}>
+                浏览器标签页标题
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="fg-site-title-input"
+                  type="text"
+                  maxLength={80}
+                  value={siteTitle}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSiteTitle(val);
+                    if (typeof document !== 'undefined' && val.trim()) {
+                      document.title = val.trim();
+                    }
+                  }}
+                  onBlur={commitSiteTitle}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="FocusGuide — 个人极简起始页"
+                  className="flex-1 min-w-0 rounded-xl px-3 py-1.5 text-[13px] outline-none"
+                  style={{
+                    backgroundColor: 'var(--fg-glass-nested-bg)',
+                    border: '1px solid var(--fg-border-subtle)',
+                    color: 'var(--fg-text-strong)',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={commitSiteTitle}
+                  disabled={siteTitle.trim() === (config.site_title || '').trim()}
+                  className="px-3 py-1.5 rounded-xl text-[12px] font-medium cursor-pointer shrink-0 disabled:opacity-45"
+                  style={{
+                    backgroundColor: 'var(--fg-primary-tint)',
+                    border: '1px solid var(--fg-border-focus)',
+                    color: 'var(--fg-primary)',
+                  }}
+                >
+                  保存
+                </button>
+              </div>
+            </div>
 
             {/* Theme Segmented Control */}
             <div

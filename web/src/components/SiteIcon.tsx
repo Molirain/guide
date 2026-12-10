@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { getFaviconCacheVersion, subscribeFaviconCache } from '@/lib/faviconSync';
 
 interface SiteIconProps {
   title: string;
@@ -39,11 +40,11 @@ function extractHost(rawUrl: string): string {
 }
 
 /**
- * 4-tier anti-broken-image icon component:
+ * Multi-tier zero-white-box icon component:
  * 1. Custom uploaded / URL icon
- * 2. Backend cached /api/v1/favicon?url=...
- * 3. External fallback favicon service
- * 4. First-character monogram on a deterministic muted surface swatch
+ * 2. Backend permanent disk cache /api/v1/favicon?url=... (auto-populated by visiting browser sync!)
+ * 3. Browser-side fallback icon providers (Google S2 -> Icon Horse -> DuckDuckGo)
+ * 4. First-character monogram swatch (also shown seamlessly while loading so icons never appear blank/white)
  */
 export function SiteIcon({
   title,
@@ -53,6 +54,16 @@ export function SiteIcon({
   size = 'md',
   className = '',
 }: SiteIconProps) {
+  const [cacheVersion, setCacheVersion] = useState(() => getFaviconCacheVersion(url));
+
+  useEffect(() => {
+    setCacheVersion(getFaviconCacheVersion(url));
+    return subscribeFaviconCache(() => {
+      const next = getFaviconCacheVersion(url);
+      setCacheVersion((prev) => (prev === next ? prev : next));
+    });
+  }, [url]);
+
   const candidates = useMemo(() => {
     const list: string[] = [];
     const custom = iconValue.trim();
@@ -61,19 +72,24 @@ export function SiteIcon({
     }
     const cleanUrl = url.trim();
     if (cleanUrl) {
-      list.push(`/api/v1/favicon?url=${encodeURIComponent(cleanUrl)}`);
+      const verSuffix = cacheVersion > 0 ? `&v=${cacheVersion}` : '';
+      list.push(`/api/v1/favicon?url=${encodeURIComponent(cleanUrl)}${verSuffix}`);
       const host = extractHost(cleanUrl);
       if (host) {
+        list.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
+        list.push(`https://icon.horse/icon/${encodeURIComponent(host)}`);
         list.push(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`);
       }
     }
     return list;
-  }, [url, iconType, iconValue]);
+  }, [url, iconType, iconValue, cacheVersion]);
 
   const [tierIdx, setTierIdx] = useState(0);
+  const [imgLoaded, setImgLoaded] = useState(false);
 
   useEffect(() => {
     setTierIdx(0);
+    setImgLoaded(false);
   }, [candidates]);
 
   const sizeClass =
@@ -84,33 +100,48 @@ export function SiteIcon({
         : 'w-7 h-7 rounded-md text-[13px]';
 
   const currentSrc = tierIdx < candidates.length ? candidates[tierIdx] : null;
-
-  if (currentSrc) {
-    return (
-      <img
-        src={currentSrc}
-        alt={title}
-        loading="lazy"
-        decoding="async"
-        draggable={false}
-        onError={() => setTierIdx((prev) => prev + 1)}
-        className={`${sizeClass} fg-site-icon-img object-contain select-none ${className}`}
-      />
-    );
-  }
-
   const label = (title.trim() || extractHost(url) || '?').charAt(0).toUpperCase();
   const swatch = MONOGRAM_SWATCHES[hashCode(title + url) % MONOGRAM_SWATCHES.length];
 
+  const advanceTier = () => {
+    setImgLoaded(false);
+    setTierIdx((prev) => prev + 1);
+  };
+
   return (
-    <span
-      className={`${sizeClass} inline-flex items-center justify-center font-semibold select-none shrink-0 ${className}`}
-      style={{
-        backgroundColor: swatch.bg,
-        color: swatch.fg,
-      }}
-    >
-      {label}
+    <span className={`relative inline-flex items-center justify-center shrink-0 select-none ${sizeClass} ${className}`}>
+      {/* Always show monogram underlay until the real icon has decoded cleanly -> never renders a blank/white box */}
+      {!imgLoaded && (
+        <span
+          className={`w-full h-full inline-flex items-center justify-center font-semibold ${sizeClass}`}
+          style={{
+            backgroundColor: swatch.bg,
+            color: swatch.fg,
+          }}
+        >
+          {label}
+        </span>
+      )}
+
+      {currentSrc && (
+        <img
+          key={currentSrc}
+          src={currentSrc}
+          alt={title}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onLoad={(e) => {
+            if (e.currentTarget.naturalWidth === 0 || e.currentTarget.naturalHeight === 0) {
+              advanceTier();
+              return;
+            }
+            setImgLoaded(true);
+          }}
+          onError={advanceTier}
+          className={`${imgLoaded ? 'w-full h-full opacity-100' : 'absolute inset-0 w-full h-full opacity-0'} fg-site-icon-img object-contain select-none transition-opacity duration-150`}
+        />
+      )}
     </span>
   );
 }

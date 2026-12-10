@@ -96,6 +96,62 @@ func (h *NodesHandler) Delete(c *gin.Context) {
 	ok(c, gin.H{"id": id, "deleted": true})
 }
 
+// Reorder persists custom server group ordering and/or per-node sort_order (and group reassignment).
+func (h *NodesHandler) Reorder(c *gin.Context) {
+	var req struct {
+		GroupOrder *[]string               `json:"group_order"`
+		Nodes      []model.NodeReorderItem `json:"nodes"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, "invalid reorder payload: "+err.Error())
+		return
+	}
+
+	if len(req.Nodes) > 0 {
+		if err := h.store.ReorderNodes(c.Request.Context(), req.Nodes); err != nil {
+			handleStoreErr(c, err)
+			return
+		}
+	}
+
+	var savedGroupOrder []string
+	if req.GroupOrder != nil {
+		var err error
+		savedGroupOrder, err = h.store.SaveNodeGroupOrder(c.Request.Context(), *req.GroupOrder)
+		if err != nil {
+			handleStoreErr(c, err)
+			return
+		}
+		h.hub.SetGroupOrder(savedGroupOrder)
+	} else {
+		savedGroupOrder, _ = h.store.GetNodeGroupOrder(c.Request.Context())
+	}
+
+	allNodes, err := h.store.ListNodes(c.Request.Context())
+	if err != nil {
+		handleStoreErr(c, err)
+		return
+	}
+	out := make([]nodeWithStatus, 0, len(allNodes))
+	for _, n := range allNodes {
+		h.hub.SyncNode(n, false)
+		status := "offline"
+		if h.hub.IsNodeOnline(n.ID) {
+			status = "online"
+		}
+		out = append(out, nodeWithStatus{
+			Node:   n,
+			Status: status,
+		})
+	}
+	h.hub.BroadcastNow()
+
+	ok(c, gin.H{
+		"group_order": savedGroupOrder,
+		"nodes":       out,
+	})
+}
+
 // Snapshot returns the current telemetry snapshot over HTTP (public read-only, tokens stripped).
 func (h *NodesHandler) Snapshot(c *gin.Context) {
 	ok(c, h.hub.Snapshot())

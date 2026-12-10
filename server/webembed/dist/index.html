@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f141a" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>FocusGuide — 个人极简起始页</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -21,6 +23,9 @@
             var parsed = JSON.parse(raw);
             var cfg = parsed && parsed.state && parsed.state.config;
             if (cfg) {
+              if (cfg.site_title && typeof cfg.site_title === 'string') {
+                document.title = cfg.site_title;
+              }
               var mode = cfg.theme || 'system';
               if (mode === 'light') {
                 theme = 'light';
@@ -38,6 +43,9 @@
                 root.style.setProperty('--fg-card-radius', (cfg.card.border_radius ?? 16) + 'px');
                 root.style.setProperty('--fg-show-site-name', cfg.card.show_site_name === false ? 'none' : 'block');
                 root.style.setProperty('--fg-grid-cols', String(cfg.card.columns ?? 6));
+                root.style.setProperty('--fg-grid-max-width', (cfg.card.grid_max_width_pct ?? 94) + 'vw');
+                root.style.setProperty('--fg-grid-gap-x', (cfg.card.gap_x ?? 28) + 'px');
+                root.style.setProperty('--fg-grid-gap-y', (cfg.card.gap_y ?? 26) + 'px');
               }
             }
           } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
@@ -47,8 +55,12 @@
         } catch (_) {}
       })();
     </script>
-    <script type="module" crossorigin src="/assets/index-DjDHvXv9.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-Cgtml3Ha.css">
+    <script type="module" crossorigin src="/assets/index-CXveXtkP.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-react-CycvGi9z.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-state-B6rMtyfR.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-icons-R_W1uUq7.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-dnd-CfIRB6bb.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-CVRvR2lx.css">
   </head>
   <body>
     <div id="root"></div>

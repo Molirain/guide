@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <radialGradient id="coin-bg" cx="42%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#eaf1fe" />
+      <stop offset="100%" stop-color="#cfe0fb" />
+    </radialGradient>
+    <linearGradient id="rim-metal" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#dbe8fd" />
+      <stop offset="48%" stop-color="#90b2eb" />
+      <stop offset="100%" stop-color="#5d84d0" />
+    </linearGradient>
+    <linearGradient id="m-face" x1="34" y1="40" x2="94" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="60%" stop-color="#edf3ff" />
+      <stop offset="100%" stop-color="#c9dcfb" />
+    </linearGradient>
+    <linearGradient id="pin-rim" x1="72" y1="18" x2="108" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e4eeff" />
+      <stop offset="55%" stop-color="#9cbcf0" />
+      <stop offset="100%" stop-color="#5b82ce" />
+    </linearGradient>
+    <linearGradient id="arrow-rim" x1="24" y1="68" x2="56" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e4eeff" />
+      <stop offset="100%" stop-color="#8eb0ea" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Concentric Blueprint Medallion -->
+  <circle cx="64" cy="64" r="57.5" fill="url(#rim-metal)" stroke="#1d3c88" stroke-width="3.2" />
+  <circle cx="64" cy="64" r="50.5" fill="url(#coin-bg)" stroke="#1f4191" stroke-width="2.6" />
+  <circle cx="64" cy="64" r="45" stroke="#85a8e5" stroke-width="1.8" stroke-opacity="0.72" />
+
+  <!-- Subtle Technical Crosshair & Ring Accents -->
+  <path d="M64 14V20M64 108V114M14 64H20M108 64H114" stroke="#3c62b8" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.45" />
+
+  <!-- Bold Central Beveled Letter M -->
+  <path
+    d="M34 42.5H46.8L64 67.2L81.2 42.5H94V92H81.6V61.6L66.1 84.3C65.1 85.8 62.9 85.8 61.9 84.3L46.4 61.6V92H34V42.5Z"
+    fill="url(#m-face)"
+    stroke="#1d3c88"
+    stroke-width="3.2"
+    stroke-linejoin="round"
+  />
+  <!-- Subtle inner bevel highlight on M -->
+  <path
+    d="M38 46.5H44.6L64 74.2L83.4 46.5H90V88"
+    stroke="#7ea2e0"
+    stroke-width="1.5"
+    stroke-linejoin="round"
+    stroke-linecap="round"
+    stroke-opacity="0.65"
+  />
+
+  <!-- Top-Center 4-Point Compass Rose -->
+  <g stroke="#1d3c88" stroke-width="1.6" stroke-linejoin="round">
+    <!-- North -->
+    <polygon points="64,15 64,30 60,26" fill="#ffffff" />
+    <polygon points="64,15 68,26 64,30" fill="#4670c8" />
+    <!-- East -->
+    <polygon points="78.5,30 64,30 68,26" fill="#ffffff" />
+    <polygon points="78.5,30 68,34 64,30" fill="#3a63bc" />
+    <!-- South -->
+    <polygon points="64,45 64,30 68,34" fill="#ffffff" />
+    <polygon points="64,45 60,34 64,30" fill="#4670c8" />
+    <!-- West -->
+    <polygon points="49.5,30 64,30 60,34" fill="#ffffff" />
+    <polygon points="49.5,30 60,26 64,30" fill="#3a63bc" />
+  </g>
+
+  <!-- Top-Right Location Pin Emblem -->
+  <g>
+    <path
+      d="M90 67.5C82.4 58.6 70.5 47.4 70.5 36.8C70.5 26 79.2 17.3 90 17.3C100.8 17.3 109.5 26 109.5 36.8C109.5 47.4 97.6 58.6 90 67.5Z"
+      fill="url(#pin-rim)"
+      stroke="#1d3c88"
+      stroke-width="3.1"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M90 61.5C84.2 54.4 75.2 45.4 75.2 36.8C75.2 28.6 81.8 22 90 22C98.2 22 104.8 28.6 104.8 36.8C104.8 45.4 95.8 54.4 90 61.5Z"
+      fill="#f3f7ff"
+      stroke="#2c53ad"
+      stroke-width="1.8"
+      stroke-linejoin="round"
+    />
+    <circle cx="90" cy="36.8" r="8.6" fill="#dce9fd" stroke="#1d3c88" stroke-width="2.8" />
+    <circle cx="90" cy="36.8" r="5.4" fill="#ffffff" />
+  </g>
+
+  <!-- Bottom-Left Directional Navigation Arrow -->
+  <g>
+    <path
+      d="M40 65.5C41.8 65.5 43.4 66.5 44.3 68.3L56.8 92.4C58.4 95.5 55.5 98.9 52.2 97.7L40 93.3L27.8 97.7C24.5 98.9 21.6 95.5 23.2 92.4L35.7 68.3C36.6 66.5 38.2 65.5 40 65.5Z"
+      fill="url(#arrow-rim)"
+      stroke="#1d3c88"
+      stroke-width="3.1"
+      stroke-linejoin="round"
+    />
+    <!-- Left light facet & Right cobalt facet -->
+    <polygon points="40,71.4 28.4,92.3 40,88.1" fill="#ffffff" stroke="#1d3c88" stroke-width="2" stroke-linejoin="round" />
+    <polygon points="40,71.4 51.6,92.3 40,88.1" fill="#4f79d1" stroke="#1d3c88" stroke-width="2" stroke-linejoin="round" />
+  </g>
+</svg>

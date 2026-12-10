@@ -136,6 +136,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			group_name TEXT NOT NULL DEFAULT 'Default',
 			region TEXT NOT NULL DEFAULT '',
 			os TEXT NOT NULL DEFAULT '',
+			sort_order INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
@@ -191,6 +192,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "wallpapers", "source_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "nodes", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	return nil

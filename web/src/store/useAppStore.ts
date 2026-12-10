@@ -104,6 +104,7 @@ let toastSeq = 0;
 function mergeConfig(incoming: Partial<AppConfig> | undefined): AppConfig {
   if (!incoming) return DEFAULT_APP_CONFIG;
   return {
+    site_title: incoming.site_title?.trim() || DEFAULT_APP_CONFIG.site_title,
     theme: incoming.theme || DEFAULT_APP_CONFIG.theme,
     wallpaper: { ...DEFAULT_APP_CONFIG.wallpaper, ...(incoming.wallpaper || {}) },
     card: { ...DEFAULT_APP_CONFIG.card, ...(incoming.card || {}) },

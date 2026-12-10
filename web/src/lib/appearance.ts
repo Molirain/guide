@@ -26,6 +26,9 @@ export function setLiveCSSVar(name: string, value: string): void {
 export function applyAppearanceConfig(cfg: AppConfig): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  if (cfg.site_title && cfg.site_title.trim()) {
+    document.title = cfg.site_title.trim();
+  }
   applyThemeMode(cfg.theme);
   root.style.setProperty('--fg-wallpaper-blur', `${cfg.wallpaper.blur}px`);
   root.style.setProperty('--fg-wallpaper-dim', String(Math.max(0, Math.min(80, cfg.wallpaper.dim)) / 100));

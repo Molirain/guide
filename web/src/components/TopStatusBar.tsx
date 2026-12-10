@@ -192,10 +192,11 @@ export function TopStatusBar() {
         {/* Left Cluster: Brand + Weather + Server Probe Capsule */}
         <div className="flex items-center gap-2.5 min-w-0">
           <span
-            className="text-[17px] font-semibold tracking-tight mr-1 shrink-0 select-none"
+            className="inline-flex items-center gap-2 text-[17px] font-semibold tracking-tight mr-1 shrink-0 select-none"
             style={{ color: 'var(--fg-text-strong)' }}
           >
-            FocusGuide
+            <img src="/favicon.svg" alt="" width={22} height={22} className="w-[22px] h-[22px] rounded-full shrink-0" />
+            <span>FocusGuide</span>
           </span>
 
           {/* Weather Capsule + Popover */}

@@ -8,6 +8,7 @@ import type {
   ExportBundle,
   MetricsRange,
   NodeMetricsResponse,
+  NodeReorderItem,
   ProbeNode,
   TelemetryBroadcast,
   Todo,
@@ -182,6 +183,22 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // Favicons (check missing server cache + upload browser-fetched icon for permanent disk cache)
+  checkMissingFavicons: (urls: string[]) =>
+    request<{ missing_urls: string[] }>('/favicon/check', {
+      method: 'POST',
+      body: JSON.stringify({ urls }),
+    }),
+  uploadFaviconCache: (url: string, blob: Blob) => {
+    const form = new FormData();
+    form.append('url', url);
+    form.append('file', blob, 'favicon');
+    return request<{ cached: boolean; content_type: string; size_bytes: number }>('/favicon/cache', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
   // Telemetry & Nodes
   listNodes: () => request<ProbeNode[]>('/nodes'),
   createNode: (payload: { name: string; group_name?: string; region?: string; os?: string }) =>
@@ -200,6 +217,11 @@ export const api = {
   deleteNode: (id: string) =>
     request<{ id: string; deleted: boolean }>(`/nodes/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+  reorderNodes: (payload: { group_order?: string[]; nodes?: NodeReorderItem[] }) =>
+    request<{ group_order: string[]; nodes: ProbeNode[] }>('/nodes/reorder', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
   getTelemetrySnapshot: () => request<TelemetryBroadcast>('/telemetry/snapshot'),
   getNodeMetrics: (id: string, range: MetricsRange = '24h', uptimeRange: UptimeRange = '24h') => {

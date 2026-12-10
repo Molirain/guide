@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"focusguide/server/internal/model"
@@ -192,6 +193,12 @@ func (s *Store) ImportAll(ctx context.Context, bundle model.ExportBundle) error 
 
 func normalizeConfig(cfg model.AppConfig) model.AppConfig {
 	def := model.DefaultAppConfig()
+	cfg.SiteTitle = strings.TrimSpace(cfg.SiteTitle)
+	if cfg.SiteTitle == "" {
+		cfg.SiteTitle = def.SiteTitle
+	} else if runes := []rune(cfg.SiteTitle); len(runes) > 80 {
+		cfg.SiteTitle = string(runes[:80])
+	}
 	switch cfg.Theme {
 	case "light", "dark", "system":
 	default:

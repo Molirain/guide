@@ -2,6 +2,7 @@ package model
 
 // AppConfig represents global appearance and feature settings stored as JSON in the settings table.
 type AppConfig struct {
+	SiteTitle string          `json:"site_title"`
 	Theme     string          `json:"theme"` // "light" | "dark" | "system"
 	Wallpaper WallpaperConfig `json:"wallpaper"`
 	Card      CardConfig      `json:"card"`
@@ -75,7 +76,8 @@ type WidgetsConfig struct {
 // DefaultAppConfig returns sensible defaults calibrated to FocusGuide DESIGN.md.
 func DefaultAppConfig() AppConfig {
 	return AppConfig{
-		Theme: "system",
+		SiteTitle: "FocusGuide — 个人极简起始页",
+		Theme:     "system",
 		Wallpaper: WallpaperConfig{
 			Mode:           "bing",
 			BingAutoRotate: true,
@@ -207,8 +209,16 @@ type Node struct {
 	GroupName string `json:"group_name"`
 	Region    string `json:"region"`
 	OS        string `json:"os"`
+	SortOrder int    `json:"sort_order"`
 	CreatedAt int64  `json:"created_at"`
 	UpdatedAt int64  `json:"updated_at"`
+}
+
+// NodeReorderItem describes a node's updated group and sort order.
+type NodeReorderItem struct {
+	ID        string `json:"id"`
+	GroupName string `json:"group_name,omitempty"`
+	SortOrder int    `json:"sort_order"`
 }
 
 // ExportBundle is the full portable backup JSON schema for /export and /import.
@@ -309,6 +319,7 @@ type NodeTelemetry struct {
 	Region          string               `json:"region"`
 	OS              string               `json:"os"`
 	Arch            string               `json:"arch,omitempty"`
+	SortOrder       int                  `json:"sort_order"`
 	Status          string               `json:"status"` // "online" | "offline"
 	IsMock          bool                 `json:"is_mock,omitempty"`
 	LastSeen        int64                `json:"last_seen"`
@@ -330,8 +341,9 @@ type TelemetrySummary struct {
 
 // TelemetryBroadcast is the envelope pushed every 2 seconds over /api/v1/ws/telemetry.
 type TelemetryBroadcast struct {
-	Type      string           `json:"type"`
-	Timestamp int64            `json:"timestamp"`
-	Summary   TelemetrySummary `json:"summary"`
-	Nodes     []NodeTelemetry  `json:"nodes"`
+	Type       string           `json:"type"`
+	Timestamp  int64            `json:"timestamp"`
+	Summary    TelemetrySummary `json:"summary"`
+	GroupOrder []string         `json:"group_order,omitempty"`
+	Nodes      []NodeTelemetry  `json:"nodes"`
 }

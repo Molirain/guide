@@ -91,14 +91,17 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		v1.POST("/wallpapers/favorite-bing", adminGuard, wallpaperH.FavoriteBing)
 		v1.DELETE("/wallpapers/:id", adminGuard, wallpaperH.Delete)
 
-		// Favicon Fetch & Disk Cache
+		// Favicon Fetch, Missing Check & Browser-Assisted Permanent Disk Cache
 		v1.GET("/favicon", faviconH.Get)
+		v1.POST("/favicon/check", faviconH.CheckMissing)
+		v1.POST("/favicon/cache", adminGuard, faviconH.CacheFromClient)
 
 		// Server Probe Nodes CRUD (protected when ADMIN_PASSWORD is set)
 		nodes := v1.Group("/nodes", adminGuard)
 		{
 			nodes.GET("", nodesH.List)
 			nodes.POST("", nodesH.Create)
+			nodes.PUT("/reorder", nodesH.Reorder)
 			nodes.PUT("/:id", nodesH.Update)
 			nodes.DELETE("/:id", nodesH.Delete)
 		}

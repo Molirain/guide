@@ -300,6 +300,7 @@ func TestBookmarksFolderReorderAndExportImport(t *testing.T) {
 	if err := json.Unmarshal(exportEnv.Data, &bundle); err != nil {
 		t.Fatalf("decode export bundle: %v", err)
 	}
+	bundle.Config.SiteTitle = "Molirain Start"
 	bundle.Config.Theme = "light"
 	bundle.Config.Wallpaper.Blur = 18
 	bundle.Config.Card.Columns = 8
@@ -313,7 +314,7 @@ func TestBookmarksFolderReorderAndExportImport(t *testing.T) {
 	}
 	var imported model.ExportBundle
 	_ = json.Unmarshal(importEnv.Data, &imported)
-	if imported.Config.Theme != "light" || imported.Config.Wallpaper.Blur != 18 ||
+	if imported.Config.SiteTitle != "Molirain Start" || imported.Config.Theme != "light" || imported.Config.Wallpaper.Blur != 18 ||
 		imported.Config.Card.Columns != 8 || imported.Config.Card.GridMaxWidth != 1040 ||
 		imported.Config.Card.GapX != 28 || imported.Config.Card.GapY != 32 {
 		t.Fatalf("imported config mismatch: %+v", imported.Config)
@@ -581,6 +582,53 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 	if missingRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing favicon, got %d", missingRec.Code)
 	}
+
+	// CheckMissing reports missing.example.com as uncached while good.example.com is cached.
+	chkRec, chkEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/check", map[string]any{
+		"urls": []string{"https://good.example.com/path", "https://missing.example.com/sub"},
+	}, nil)
+	if chkRec.Code != http.StatusOK {
+		t.Fatalf("favicon check failed: %d %s", chkRec.Code, chkRec.Body.String())
+	}
+	var chkData struct {
+		MissingURLs []string `json:"missing_urls"`
+	}
+	_ = json.Unmarshal(chkEnv.Data, &chkData)
+	if len(chkData.MissingURLs) != 1 || chkData.MissingURLs[0] != "https://missing.example.com/sub" {
+		t.Fatalf("expected only missing.example.com in missing_urls, got %+v", chkData.MissingURLs)
+	}
+
+	// Browser uploads favicon for the unreachable site via POST /api/v1/favicon/cache (multipart).
+	var favUpBuf bytes.Buffer
+	favMW := multipart.NewWriter(&favUpBuf)
+	_ = favMW.WriteField("url", "https://missing.example.com/sub")
+	ffw, _ := favMW.CreateFormFile("file", "favicon.png")
+	_, _ = ffw.Write(tinyPNG)
+	_ = favMW.Close()
+
+	favUpReq := httptest.NewRequest(http.MethodPost, "/api/v1/favicon/cache", &favUpBuf)
+	favUpReq.Header.Set("Content-Type", favMW.FormDataContentType())
+	favUpRec := httptest.NewRecorder()
+	env.router.ServeHTTP(favUpRec, favUpReq)
+	if favUpRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on client favicon upload, got %d %s", favUpRec.Code, favUpRec.Body.String())
+	}
+
+	// Subsequent GET /api/v1/favicon for missing.example.com now serves the permanent client-cached PNG!
+	healedRec := httptest.NewRecorder()
+	env.router.ServeHTTP(healedRec, missingReq)
+	if healedRec.Code != http.StatusOK || !bytes.Equal(healedRec.Body.Bytes(), tinyPNG) {
+		t.Fatalf("expected 200 healed favicon PNG from disk cache, got %d", healedRec.Code)
+	}
+
+	// Reject HTML payload disguised as favicon upload.
+	badFavRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/cache", map[string]any{
+		"url":      "https://bad.example.com",
+		"data_url": "data:text/html;base64," + base64.StdEncoding.EncodeToString([]byte("<html>blocked</html>")),
+	}, nil)
+	if badFavRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for HTML disguised as favicon, got %d", badFavRec.Code)
+	}
 }
 
 func TestTelemetryHTTPAndWebSocketFlow(t *testing.T) {
@@ -677,6 +725,42 @@ func TestTelemetryHTTPAndWebSocketFlow(t *testing.T) {
 	if updatedNode.GroupName != "Core" || updatedNode.Region != "CN 北京" || updatedNode.OS != "Ubuntu 24.04" {
 		t.Fatalf("unexpected updated node: %+v", updatedNode)
 	}
+
+	// Reorder nodes and custom group order via PUT /api/v1/nodes/reorder.
+	rec, node2Env := doJSON(t, env.router, http.MethodPost, "/api/v1/nodes", map[string]any{
+		"name":       "Alpha-SG",
+		"group_name": "Edge",
+		"region":     "SG 新加坡",
+		"os":         "Alpine 3.21",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create second node failed: %d", rec.Code)
+	}
+	var node2 model.Node
+	_ = json.Unmarshal(node2Env.Data, &node2)
+
+	rec, reorderEnv := doJSON(t, env.router, http.MethodPut, "/api/v1/nodes/reorder", map[string]any{
+		"group_order": []string{"Edge", "Core"},
+		"nodes": []map[string]any{
+			{"id": node2.ID, "group_name": "Edge", "sort_order": 0},
+			{"id": node.ID, "group_name": "Core", "sort_order": 1},
+		},
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reorder nodes failed: %d %s", rec.Code, rec.Body.String())
+	}
+	_ = reorderEnv
+	snapRec, snapEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/telemetry/snapshot", nil, nil)
+	if snapRec.Code != http.StatusOK {
+		t.Fatalf("snapshot after reorder failed: %d", snapRec.Code)
+	}
+	var snapAfter model.TelemetryBroadcast
+	_ = json.Unmarshal(snapEnv.Data, &snapAfter)
+	if len(snapAfter.GroupOrder) != 2 || snapAfter.GroupOrder[0] != "Edge" || len(snapAfter.Nodes) < 2 || snapAfter.Nodes[0].ID != node2.ID {
+		t.Fatalf("expected Edge group first and node2 first, got group_order=%v first=%+v", snapAfter.GroupOrder, snapAfter.Nodes)
+	}
+	// Clean up extra node2 so downstream WebSocket assertions still observe 1 node cleanly.
+	_, _ = doJSON(t, env.router, http.MethodDelete, "/api/v1/nodes/"+node2.ID, nil, nil)
 
 	// Flush accumulated metrics to SQLite and query /telemetry/nodes/:id/metrics.
 	if err := env.hub.FlushMetrics(context.Background()); err != nil {

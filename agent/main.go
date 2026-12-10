@@ -234,17 +234,46 @@ func readTotalNetBytes() (recv uint64, sent uint64) {
 }
 
 func measureTCPLatency(ctx context.Context, addr string, timeout time.Duration) (float64, bool) {
-	dialer := &net.Dialer{Timeout: timeout}
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	start := time.Now()
-	conn, err := dialer.DialContext(probeCtx, "tcp", addr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return 0, false
 	}
-	_ = conn.Close()
-	return float64(time.Since(start).Microseconds()) / 1000.0, true
+
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Resolve DNS BEFORE starting the stopwatch so resolver latency (e.g. Tailscale MagicDNS
+	// or upstream nameservers under CGO_ENABLED=0) is excluded from true TCP RTT.
+	var targetIPs []string
+	if net.ParseIP(host) != nil {
+		targetIPs = []string{host}
+	} else {
+		ips, err := net.DefaultResolver.LookupHost(probeCtx, host)
+		if err != nil || len(ips) == 0 {
+			return 0, false
+		}
+		targetIPs = ips
+	}
+
+	perDialTimeout := timeout
+	if len(targetIPs) > 1 && perDialTimeout > 1500*time.Millisecond {
+		perDialTimeout = 1500 * time.Millisecond
+	}
+
+	for _, ip := range targetIPs {
+		dialAddr := net.JoinHostPort(ip, port)
+		dialer := &net.Dialer{Timeout: perDialTimeout}
+
+		start := time.Now()
+		conn, err := dialer.DialContext(probeCtx, "tcp", dialAddr)
+		if err != nil {
+			continue
+		}
+		elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
+		_ = conn.Close()
+		return elapsedMs, true
+	}
+	return 0, false
 }
 
 func main() {

@@ -44,7 +44,10 @@ func main() {
 
 	hub := telemetry.NewHub().WithPersistence(st, cfg.TelemetryRetentionDays)
 
-	// Load existing registered probe nodes into telemetry hub on startup.
+	// Load existing registered probe nodes & custom group order into telemetry hub on startup.
+	if groupOrder, err := st.GetNodeGroupOrder(context.Background()); err == nil && len(groupOrder) > 0 {
+		hub.SetGroupOrder(groupOrder)
+	}
 	if existingNodes, err := st.ListNodes(context.Background()); err != nil {
 		log.Printf("warning: unable to preload nodes into telemetry hub: %v", err)
 	} else {

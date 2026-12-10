@@ -61,6 +61,7 @@ type Hub struct {
 	flushInterval     time.Duration
 	retentionDays     int
 	ringCapacity      int
+	groupOrder        []string
 	persistence       MetricsPersistence
 }
 
@@ -107,6 +108,20 @@ func (h *Hub) SetBroadcastInterval(d time.Duration) {
 	if d > 0 {
 		h.broadcastInterval = d
 	}
+}
+
+// SetGroupOrder stores the custom display ordering of server groups.
+func (h *Hub) SetGroupOrder(order []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cp := make([]string, 0, len(order))
+	for _, g := range order {
+		t := strings.TrimSpace(g)
+		if t != "" {
+			cp = append(cp, t)
+		}
+	}
+	h.groupOrder = cp
 }
 
 // SyncNode inserts or updates node metadata without resetting its existing metric buffer.
@@ -474,6 +489,8 @@ func (h *Hub) Snapshot() model.TelemetryBroadcast {
 	now := time.Now()
 	h.mu.RLock()
 	offlineTimeout := h.offlineTimeout
+	groupOrderCopy := make([]string, len(h.groupOrder))
+	copy(groupOrderCopy, h.groupOrder)
 
 	states := make([]*nodeState, 0, len(h.nodes))
 	for _, st := range h.nodes {
@@ -571,6 +588,7 @@ func (h *Hub) Snapshot() model.TelemetryBroadcast {
 			Region:          st.meta.Region,
 			OS:              osLabel,
 			Arch:            st.detectedArch,
+			SortOrder:       st.meta.SortOrder,
 			Status:          status,
 			IsMock:          st.isMock,
 			LastSeen:        lastSeenUnix,
@@ -584,21 +602,48 @@ func (h *Hub) Snapshot() model.TelemetryBroadcast {
 	}
 	h.mu.RUnlock()
 
+	groupRank := make(map[string]int, len(groupOrderCopy))
+	for idx, g := range groupOrderCopy {
+		groupRank[g] = idx
+	}
+	rankOf := func(g string) int {
+		if r, ok := groupRank[g]; ok {
+			return r
+		}
+		return len(groupOrderCopy) + 1000
+	}
+
 	sort.Slice(nodesOut, func(i, j int) bool {
 		if nodesOut[i].IsMock != nodesOut[j].IsMock {
 			return !nodesOut[i].IsMock // Real nodes appear before mock nodes.
 		}
-		if nodesOut[i].GroupName != nodesOut[j].GroupName {
-			return nodesOut[i].GroupName < nodesOut[j].GroupName
+		gi := strings.TrimSpace(nodesOut[i].GroupName)
+		if gi == "" {
+			gi = "Default"
+		}
+		gj := strings.TrimSpace(nodesOut[j].GroupName)
+		if gj == "" {
+			gj = "Default"
+		}
+		if gi != gj {
+			ri, rj := rankOf(gi), rankOf(gj)
+			if ri != rj {
+				return ri < rj
+			}
+			return gi < gj
+		}
+		if nodesOut[i].SortOrder != nodesOut[j].SortOrder {
+			return nodesOut[i].SortOrder < nodesOut[j].SortOrder
 		}
 		return nodesOut[i].Name < nodesOut[j].Name
 	})
 
 	return model.TelemetryBroadcast{
-		Type:      "telemetry_snapshot",
-		Timestamp: now.Unix(),
-		Summary:   summary,
-		Nodes:     nodesOut,
+		Type:       "telemetry_snapshot",
+		Timestamp:  now.Unix(),
+		Summary:    summary,
+		GroupOrder: groupOrderCopy,
+		Nodes:      nodesOut,
 	}
 }
 

@@ -1,9 +1,30 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  horizontalListSortingStrategy,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
+  GripVertical,
   KeyRound,
   Layers,
   Pencil,
@@ -25,8 +46,148 @@ import {
 } from '@/lib/format';
 import { OSIcon, OS_PRESETS } from '@/lib/osIcon';
 import { REGION_PRESETS, RegionFlag, formatRegionDisplay } from '@/lib/regionFlag';
-import { NodeDetailView, UptimeStatusBar } from '@/components/NodeDetailView';
-import type { NodeTelemetry, ProbeNode } from '@/types';
+import { UptimeStatusBar } from '@/components/UptimeStatusBar';
+import type { NodeReorderItem, NodeTelemetry, ProbeNode } from '@/types';
+
+// Lazy-load the interactive charts & 1-year historical detail view on demand
+const NodeDetailView = lazy(() => import('@/components/NodeDetailView'));
+
+function sortGroupsByOrder<T extends { name: string }>(items: T[], order: string[]): T[] {
+  const rank = new Map<string, number>();
+  order.forEach((g, idx) => rank.set(g, idx));
+  return [...items].sort((a, b) => {
+    const ra = rank.has(a.name) ? rank.get(a.name)! : order.length + 1000;
+    const rb = rank.has(b.name) ? rank.get(b.name)! : order.length + 1000;
+    if (ra !== rb) return ra - rb;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function SortableGroupPill({
+  name,
+  count,
+  idx,
+  total,
+  onMove,
+}: {
+  name: string;
+  count: number;
+  idx: number;
+  total: number;
+  onMove: (from: number, to: number) => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: name });
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+    backgroundColor: 'var(--fg-glass-base-bg)',
+    border: '1px solid var(--fg-border-subtle)',
+    color: 'var(--fg-text-primary)',
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 rounded-full text-[12px] select-none"
+    >
+      <span
+        {...attributes}
+        {...listeners}
+        className="cursor-grab active:cursor-grabbing opacity-60 hover:opacity-100 touch-none flex items-center"
+        title="拖拽调整分组顺序"
+      >
+        <GripVertical className="w-3.5 h-3.5" />
+      </span>
+      <span className="font-medium">{name}</span>
+      <span className="fg-mono text-[10.5px] opacity-65">({count})</span>
+      <div className="inline-flex items-center gap-0.5 ml-0.5">
+        <button
+          type="button"
+          disabled={idx === 0}
+          onClick={() => onMove(idx, idx - 1)}
+          className="p-0.5 rounded-full cursor-pointer hover:bg-white/10 disabled:opacity-25 disabled:cursor-default"
+          title="前移分组"
+        >
+          <ArrowLeft className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          disabled={idx === total - 1}
+          onClick={() => onMove(idx, idx + 1)}
+          className="p-0.5 rounded-full cursor-pointer hover:bg-white/10 disabled:opacity-25 disabled:cursor-default"
+          title="后移分组"
+        >
+          <ArrowRight className="w-3 h-3" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SortableNodeManageRow({
+  node,
+  idx,
+  total,
+  isEditing,
+  children,
+  onMove,
+}: {
+  node: ProbeNode;
+  idx: number;
+  total: number;
+  isEditing: boolean;
+  children: React.ReactNode;
+  onMove: (from: number, to: number) => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: node.id,
+    disabled: isEditing,
+  });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.55 : 1,
+  };
+
+  return (
+    <div ref={setNodeRef} style={style} className="fg-glass-nested rounded-xl px-3.5 py-3 flex items-start gap-2.5">
+      {!isEditing && (
+        <div className="flex flex-col items-center gap-0.5 pt-0.5 shrink-0" style={{ color: 'var(--fg-text-muted)' }}>
+          <button
+            type="button"
+            disabled={idx === 0}
+            onClick={() => onMove(idx, idx - 1)}
+            className="p-0.5 rounded hover:bg-white/10 cursor-pointer disabled:opacity-25 disabled:cursor-default"
+            title="上移节点"
+          >
+            <ArrowUp className="w-3 h-3" />
+          </button>
+          <span
+            {...attributes}
+            {...listeners}
+            className="cursor-grab active:cursor-grabbing opacity-60 hover:opacity-100 touch-none py-0.5"
+            title="拖拽排序"
+          >
+            <GripVertical className="w-3.5 h-3.5" />
+          </span>
+          <button
+            type="button"
+            disabled={idx === total - 1}
+            onClick={() => onMove(idx, idx + 1)}
+            className="p-0.5 rounded hover:bg-white/10 cursor-pointer disabled:opacity-25 disabled:cursor-default"
+            title="下移节点"
+          >
+            <ArrowDown className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+      <div className="flex-1 min-w-0">{children}</div>
+    </div>
+  );
+}
 
 function ResourceBar({
   label,
@@ -211,10 +372,7 @@ function NodeCard({ node, onSelect }: { node: NodeTelemetry; onSelect: () => voi
 
       {/* 24h Red/Amber/Green Uptime Status Bar */}
       {node.uptime_24h && node.uptime_24h.length > 0 && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="pt-0.5"
-        >
+        <div onClick={(e) => e.stopPropagation()} className="pt-0.5">
           <UptimeStatusBar
             buckets={node.uptime_24h}
             overallPct={node.uptime_24h_pct}
@@ -270,8 +428,9 @@ export function TelemetryModal() {
   const [manageMode, setManageMode] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Node CRUD state
+  // Node CRUD & Reorder state
   const [registeredNodes, setRegisteredNodes] = useState<ProbeNode[]>([]);
+  const [customGroupOrder, setCustomGroupOrder] = useState<string[]>([]);
   const [loadingNodes, setLoadingNodes] = useState(false);
   const [newName, setNewName] = useState('');
   const [newGroup, setNewGroup] = useState('Production');
@@ -288,6 +447,19 @@ export function TelemetryModal() {
   const [editOS, setEditOS] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmRotateId, setConfirmRotateId] = useState<string | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 5 },
+    }),
+  );
+
+  // Sync group order from live telemetry broadcasts
+  useEffect(() => {
+    if (telemetry?.group_order) {
+      setCustomGroupOrder(telemetry.group_order);
+    }
+  }, [telemetry?.group_order]);
 
   const loadRegisteredNodes = async (silent = false) => {
     setLoadingNodes(true);
@@ -315,14 +487,12 @@ export function TelemetryModal() {
     }
   }, [open, manageMode]);
 
-  // Silently preload registered node tokens when entering detail view (for one-click command copy if logged in)
   useEffect(() => {
     if (open && selectedNodeId && registeredNodes.length === 0) {
       void loadRegisteredNodes(true);
     }
   }, [open, selectedNodeId]);
 
-  // Reset detail selection when modal closes
   useEffect(() => {
     if (!open) {
       setSelectedNodeId(null);
@@ -332,6 +502,7 @@ export function TelemetryModal() {
   }, [open]);
 
   const nodes = telemetry?.nodes || [];
+  const effectiveGroupOrder = telemetry?.group_order?.length ? telemetry.group_order : customGroupOrder;
 
   const groupsMeta = useMemo(() => {
     const map = new Map<string, { name: string; total: number; online: number }>();
@@ -342,8 +513,8 @@ export function TelemetryModal() {
       if (n.status === 'online') entry.online += 1;
       map.set(g, entry);
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [nodes]);
+    return sortGroupsByOrder(Array.from(map.values()), effectiveGroupOrder);
+  }, [nodes, effectiveGroupOrder]);
 
   const existingGroupNames = useMemo(() => {
     const set = new Set<string>(['Production', 'Default']);
@@ -356,7 +527,6 @@ export function TelemetryModal() {
     return Array.from(set).sort();
   }, [nodes, registeredNodes]);
 
-  // Keep active groupFilter valid if a group gets renamed/deleted
   useEffect(() => {
     if (groupFilter !== 'all' && !groupsMeta.some((g) => g.name === groupFilter)) {
       setGroupFilter('all');
@@ -382,12 +552,29 @@ export function TelemetryModal() {
       arr.push(n);
       map.set(g, arr);
     }
-    return Array.from(map.entries()).map(([groupName, items]) => ({
-      groupName,
+    const list = Array.from(map.entries()).map(([name, items]) => ({
+      name,
       items,
       onlineCount: items.filter((i) => i.status === 'online').length,
     }));
-  }, [filteredNodes]);
+    return sortGroupsByOrder(list, effectiveGroupOrder);
+  }, [filteredNodes, effectiveGroupOrder]);
+
+  // Registered nodes grouped & sorted for management drag-reorder view
+  const managedGroups = useMemo(() => {
+    const map = new Map<string, ProbeNode[]>();
+    for (const n of registeredNodes) {
+      const g = n.group_name?.trim() || 'Default';
+      const arr = map.get(g) || [];
+      arr.push(n);
+      map.set(g, arr);
+    }
+    for (const arr of map.values()) {
+      arr.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.created_at - b.created_at);
+    }
+    const list = Array.from(map.entries()).map(([name, items]) => ({ name, items }));
+    return sortGroupsByOrder(list, customGroupOrder);
+  }, [registeredNodes, customGroupOrder]);
 
   const selectedNode = useMemo(
     () => (selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) || null : null),
@@ -404,6 +591,83 @@ export function TelemetryModal() {
     } finally {
       window.setTimeout(() => setRefreshing(false), 350);
     }
+  };
+
+  const persistReorder = async (nextGroupOrder?: string[], nextNodes?: ProbeNode[]) => {
+    const prevOrder = customGroupOrder;
+    const prevNodes = registeredNodes;
+    if (nextGroupOrder) setCustomGroupOrder(nextGroupOrder);
+    if (nextNodes) setRegisteredNodes(nextNodes);
+
+    const payload: { group_order?: string[]; nodes?: NodeReorderItem[] } = {};
+    if (nextGroupOrder) payload.group_order = nextGroupOrder;
+    if (nextNodes) {
+      payload.nodes = nextNodes.map((n, idx) => ({
+        id: n.id,
+        group_name: n.group_name,
+        sort_order: idx,
+      }));
+    }
+
+    try {
+      const res = await api.reorderNodes(payload);
+      if (res.group_order) setCustomGroupOrder(res.group_order);
+      if (res.nodes) setRegisteredNodes(res.nodes);
+      const snap = await api.getTelemetrySnapshot().catch(() => null);
+      if (snap) setTelemetry(snap);
+    } catch (err) {
+      setCustomGroupOrder(prevOrder);
+      setRegisteredNodes(prevNodes);
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthModalOpen(true);
+      }
+      showToast(err instanceof Error ? err.message : '保存排序失败', 'error');
+    }
+  };
+
+  const handleMoveGroup = (fromIdx: number, toIdx: number) => {
+    const names = managedGroups.map((g) => g.name);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= names.length || toIdx >= names.length || fromIdx === toIdx) return;
+    const reordered = arrayMove(names, fromIdx, toIdx);
+    void persistReorder(reordered, undefined);
+  };
+
+  const handleGroupDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const names = managedGroups.map((g) => g.name);
+    const oldIdx = names.indexOf(String(active.id));
+    const newIdx = names.indexOf(String(over.id));
+    if (oldIdx < 0 || newIdx < 0 || oldIdx === newIdx) return;
+    void persistReorder(arrayMove(names, oldIdx, newIdx), undefined);
+  };
+
+  const handleReorderNodesInGroup = (groupName: string, fromIdx: number, toIdx: number) => {
+    const targetGroup = managedGroups.find((g) => g.name === groupName);
+    if (!targetGroup) return;
+    const items = targetGroup.items;
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= items.length || toIdx >= items.length || fromIdx === toIdx) return;
+
+    const reorderedGroupItems = arrayMove(items, fromIdx, toIdx);
+    const flattened: ProbeNode[] = [];
+    for (const g of managedGroups) {
+      const list = g.name === groupName ? reorderedGroupItems : g.items;
+      for (const item of list) {
+        flattened.push({ ...item, sort_order: flattened.length });
+      }
+    }
+    void persistReorder(undefined, flattened);
+  };
+
+  const handleNodeDragEnd = (groupName: string, event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const targetGroup = managedGroups.find((g) => g.name === groupName);
+    if (!targetGroup) return;
+    const oldIdx = targetGroup.items.findIndex((n) => n.id === String(active.id));
+    const newIdx = targetGroup.items.findIndex((n) => n.id === String(over.id));
+    if (oldIdx < 0 || newIdx < 0 || oldIdx === newIdx) return;
+    handleReorderNodesInGroup(groupName, oldIdx, newIdx);
   };
 
   const handleCreateNode = async () => {
@@ -659,18 +923,26 @@ export function TelemetryModal() {
           </div>
         </header>
 
-        {/* Body: Detail View OR Live Grouped Grid OR Node Management View */}
+        {/* Body: Lazy Detail View OR Live Grouped Grid OR Node Management + Ordering View */}
         <div className="p-6 overflow-y-auto fg-scroll flex-1">
           {selectedNode && !manageMode ? (
-            <NodeDetailView
-              node={selectedNode}
-              onBack={() => setSelectedNodeId(null)}
-              onEdit={() => void jumpToEditFromDetail(selectedNode)}
-              deploySnippet={selectedNodeReg?.token ? buildDeploySnippet(selectedNodeReg.token) : undefined}
-            />
+            <Suspense
+              fallback={
+                <div className="py-20 text-center text-[13px]" style={{ color: 'var(--fg-text-muted)' }}>
+                  正在加载节点历史详情与折线图...
+                </div>
+              }
+            >
+              <NodeDetailView
+                node={selectedNode}
+                onBack={() => setSelectedNodeId(null)}
+                onEdit={() => void jumpToEditFromDetail(selectedNode)}
+                deploySnippet={selectedNodeReg?.token ? buildDeploySnippet(selectedNodeReg.token) : undefined}
+              />
+            </Suspense>
           ) : !manageMode ? (
             <div className="space-y-4">
-              {/* Group Filter Bar (shown when there are nodes) */}
+              {/* Group Filter Bar */}
               {groupsMeta.length > 1 && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 text-[11px] mr-1" style={{ color: 'var(--fg-text-muted)' }}>
@@ -755,15 +1027,15 @@ export function TelemetryModal() {
               ) : shouldGroupSections ? (
                 <div className="space-y-5">
                   {groupedSections.map((sec) => {
-                    const isCollapsed = !!collapsedGroups[sec.groupName];
+                    const isCollapsed = !!collapsedGroups[sec.name];
                     return (
-                      <div key={sec.groupName} className="space-y-2.5">
+                      <div key={sec.name} className="space-y-2.5">
                         <button
                           type="button"
                           onClick={() =>
                             setCollapsedGroups((prev) => ({
                               ...prev,
-                              [sec.groupName]: !prev[sec.groupName],
+                              [sec.name]: !prev[sec.name],
                             }))
                           }
                           className="flex items-center gap-2 text-[12px] font-medium cursor-pointer hover:opacity-90"
@@ -774,7 +1046,7 @@ export function TelemetryModal() {
                           ) : (
                             <ChevronDown className="w-3.5 h-3.5" />
                           )}
-                          <span>{sec.groupName}</span>
+                          <span>{sec.name}</span>
                           <span
                             className="fg-mono px-2 py-0.5 rounded-full text-[10.5px]"
                             style={{
@@ -956,10 +1228,46 @@ export function TelemetryModal() {
                 </div>
               )}
 
-              {/* Registered Real Nodes Table with Inline Edit & Token Rotation */}
-              <div className="space-y-2">
+              {/* Server Group Reordering Strip */}
+              {managedGroups.length > 1 && (
+                <div className="fg-glass-nested rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium flex items-center gap-1.5" style={{ color: 'var(--fg-text-strong)' }}>
+                      <Layers className="w-3.5 h-3.5" style={{ color: 'var(--fg-primary)' }} />
+                      <span>分组显示顺序</span>
+                    </span>
+                    <span className="text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
+                      拖拽手柄或点左右箭头即时保存
+                    </span>
+                  </div>
+
+                  <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    onDragEnd={handleGroupDragEnd}
+                  >
+                    <SortableContext items={managedGroups.map((g) => g.name)} strategy={horizontalListSortingStrategy}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {managedGroups.map((g, idx) => (
+                          <SortableGroupPill
+                            key={g.name}
+                            name={g.name}
+                            count={g.items.length}
+                            idx={idx}
+                            total={managedGroups.length}
+                            onMove={handleMoveGroup}
+                          />
+                        ))}
+                      </div>
+                    </SortableContext>
+                  </DndContext>
+                </div>
+              )}
+
+              {/* Registered Real Nodes Grouped & Drag-Sortable */}
+              <div className="space-y-3">
                 <div className="text-[12px] font-medium" style={{ color: 'var(--fg-text-secondary)' }}>
-                  已注册节点（{registeredNodes.length}）— 支持直接修改名称、分组、地区与系统
+                  已注册节点（{registeredNodes.length}）— 支持拖拽手柄 / 上下箭头调序，以及内联编辑
                 </div>
                 {loadingNodes ? (
                   <div className="py-8 text-center text-[13px]" style={{ color: 'var(--fg-text-muted)' }}>
@@ -970,253 +1278,277 @@ export function TelemetryModal() {
                     暂无持久化注册节点（Mock 节点仅作开发预览，不写入数据库）
                   </div>
                 ) : (
-                  <div className="space-y-2.5">
-                    {registeredNodes.map((n) => {
-                      const isEditing = editingNodeId === n.id;
-                      const regionLabel = formatRegionDisplay(n.region);
-                      return (
-                        <div
-                          key={n.id}
-                          className="fg-glass-nested rounded-xl px-4 py-3 space-y-3"
+                  <div className="space-y-4">
+                    {managedGroups.map((grp) => (
+                      <div key={grp.name} className="space-y-2">
+                        {managedGroups.length > 1 && (
+                          <div className="flex items-center gap-2 text-[11.5px] font-medium px-1" style={{ color: 'var(--fg-text-secondary)' }}>
+                            <span>{grp.name}</span>
+                            <span className="fg-mono opacity-65">({grp.items.length})</span>
+                          </div>
+                        )}
+                        <DndContext
+                          sensors={sensors}
+                          collisionDetection={closestCenter}
+                          onDragEnd={(e) => handleNodeDragEnd(grp.name, e)}
                         >
-                          {isEditing ? (
-                            <div className="space-y-3">
-                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                                <input
-                                  type="text"
-                                  value={editName}
-                                  onChange={(e) => setEditName(e.target.value)}
-                                  placeholder="节点名称"
-                                  className="rounded-lg px-3 py-1.5 text-[13px] outline-none"
-                                  style={{
-                                    backgroundColor: 'var(--fg-glass-base-bg)',
-                                    border: '1px solid var(--fg-border-focus)',
-                                    color: 'var(--fg-text-strong)',
-                                  }}
-                                />
-                                <input
-                                  type="text"
-                                  list="fg-group-presets"
-                                  value={editGroup}
-                                  onChange={(e) => setEditGroup(e.target.value)}
-                                  placeholder="分组"
-                                  className="rounded-lg px-3 py-1.5 text-[13px] outline-none"
-                                  style={{
-                                    backgroundColor: 'var(--fg-glass-base-bg)',
-                                    border: '1px solid var(--fg-border-subtle)',
-                                    color: 'var(--fg-text-strong)',
-                                  }}
-                                />
-                                <div className="relative flex items-center">
-                                  <span className="absolute left-2.5 pointer-events-none flex items-center">
-                                    <RegionFlag region={editRegion} />
-                                  </span>
-                                  <input
-                                    type="text"
-                                    list="fg-region-presets"
-                                    value={editRegion}
-                                    onChange={(e) => setEditRegion(e.target.value)}
-                                    placeholder="地区（如 CN 北京）"
-                                    className="w-full rounded-lg pl-9 pr-3 py-1.5 text-[13px] outline-none"
-                                    style={{
-                                      backgroundColor: 'var(--fg-glass-base-bg)',
-                                      border: '1px solid var(--fg-border-subtle)',
-                                      color: 'var(--fg-text-strong)',
-                                    }}
-                                  />
-                                </div>
-                                <div className="relative flex items-center">
-                                  <span className="absolute left-2.5 pointer-events-none flex items-center">
-                                    <OSIcon os={editOS} />
-                                  </span>
-                                  <input
-                                    type="text"
-                                    list="fg-os-presets"
-                                    value={editOS}
-                                    onChange={(e) => setEditOS(e.target.value)}
-                                    placeholder="系统（如 Debian 12）"
-                                    className="w-full rounded-lg pl-8 pr-3 py-1.5 text-[13px] outline-none"
-                                    style={{
-                                      backgroundColor: 'var(--fg-glass-base-bg)',
-                                      border: '1px solid var(--fg-border-subtle)',
-                                      color: 'var(--fg-text-strong)',
-                                    }}
-                                  />
-                                </div>
-                              </div>
+                          <SortableContext items={grp.items.map((n) => n.id)} strategy={verticalListSortingStrategy}>
+                            <div className="space-y-2">
+                              {grp.items.map((n, idx) => {
+                                const isEditing = editingNodeId === n.id;
+                                const regionLabel = formatRegionDisplay(n.region);
+                                return (
+                                  <SortableNodeManageRow
+                                    key={n.id}
+                                    node={n}
+                                    idx={idx}
+                                    total={grp.items.length}
+                                    isEditing={isEditing}
+                                    onMove={(from, to) => handleReorderNodesInGroup(grp.name, from, to)}
+                                  >
+                                    {isEditing ? (
+                                      <div className="space-y-3">
+                                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                                          <input
+                                            type="text"
+                                            value={editName}
+                                            onChange={(e) => setEditName(e.target.value)}
+                                            placeholder="节点名称"
+                                            className="rounded-lg px-3 py-1.5 text-[13px] outline-none"
+                                            style={{
+                                              backgroundColor: 'var(--fg-glass-base-bg)',
+                                              border: '1px solid var(--fg-border-focus)',
+                                              color: 'var(--fg-text-strong)',
+                                            }}
+                                          />
+                                          <input
+                                            type="text"
+                                            list="fg-group-presets"
+                                            value={editGroup}
+                                            onChange={(e) => setEditGroup(e.target.value)}
+                                            placeholder="分组"
+                                            className="rounded-lg px-3 py-1.5 text-[13px] outline-none"
+                                            style={{
+                                              backgroundColor: 'var(--fg-glass-base-bg)',
+                                              border: '1px solid var(--fg-border-subtle)',
+                                              color: 'var(--fg-text-strong)',
+                                            }}
+                                          />
+                                          <div className="relative flex items-center">
+                                            <span className="absolute left-2.5 pointer-events-none flex items-center">
+                                              <RegionFlag region={editRegion} />
+                                            </span>
+                                            <input
+                                              type="text"
+                                              list="fg-region-presets"
+                                              value={editRegion}
+                                              onChange={(e) => setEditRegion(e.target.value)}
+                                              placeholder="地区（如 CN 北京）"
+                                              className="w-full rounded-lg pl-9 pr-3 py-1.5 text-[13px] outline-none"
+                                              style={{
+                                                backgroundColor: 'var(--fg-glass-base-bg)',
+                                                border: '1px solid var(--fg-border-subtle)',
+                                                color: 'var(--fg-text-strong)',
+                                              }}
+                                            />
+                                          </div>
+                                          <div className="relative flex items-center">
+                                            <span className="absolute left-2.5 pointer-events-none flex items-center">
+                                              <OSIcon os={editOS} />
+                                            </span>
+                                            <input
+                                              type="text"
+                                              list="fg-os-presets"
+                                              value={editOS}
+                                              onChange={(e) => setEditOS(e.target.value)}
+                                              placeholder="系统（如 Debian 12）"
+                                              className="w-full rounded-lg pl-8 pr-3 py-1.5 text-[13px] outline-none"
+                                              style={{
+                                                backgroundColor: 'var(--fg-glass-base-bg)',
+                                                border: '1px solid var(--fg-border-subtle)',
+                                                color: 'var(--fg-text-strong)',
+                                              }}
+                                            />
+                                          </div>
+                                        </div>
 
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  {confirmRotateId === n.id ? (
-                                    <>
-                                      <span className="text-[11px]" style={{ color: 'var(--fg-tertiary)' }}>
-                                        轮换后旧 Token 立即失效，确定？
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleRotateToken(n)}
-                                        className="px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer"
-                                        style={{ backgroundColor: 'var(--fg-error-container)', color: 'var(--fg-error)' }}
-                                      >
-                                        确认轮换
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmRotateId(null)}
-                                        className="px-2 py-1 rounded-md text-[11px] cursor-pointer"
-                                        style={{ color: 'var(--fg-text-secondary)' }}
-                                      >
-                                        取消
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmRotateId(n.id)}
-                                      className="px-2.5 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 cursor-pointer hover:bg-white/10"
-                                      style={{
-                                        border: '1px solid var(--fg-border-subtle)',
-                                        color: 'var(--fg-text-secondary)',
-                                      }}
-                                    >
-                                      <KeyRound className="w-3 h-3" />
-                                      <span>轮换 Token</span>
-                                    </button>
-                                  )}
-                                </div>
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex items-center gap-2">
+                                            {confirmRotateId === n.id ? (
+                                              <>
+                                                <span className="text-[11px]" style={{ color: 'var(--fg-tertiary)' }}>
+                                                  轮换后旧 Token 立即失效，确定？
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => void handleRotateToken(n)}
+                                                  className="px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer"
+                                                  style={{ backgroundColor: 'var(--fg-error-container)', color: 'var(--fg-error)' }}
+                                                >
+                                                  确认轮换
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setConfirmRotateId(null)}
+                                                  className="px-2 py-1 rounded-md text-[11px] cursor-pointer"
+                                                  style={{ color: 'var(--fg-text-secondary)' }}
+                                                >
+                                                  取消
+                                                </button>
+                                              </>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmRotateId(n.id)}
+                                                className="px-2.5 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 cursor-pointer hover:bg-white/10"
+                                                style={{
+                                                  border: '1px solid var(--fg-border-subtle)',
+                                                  color: 'var(--fg-text-secondary)',
+                                                }}
+                                              >
+                                                <KeyRound className="w-3 h-3" />
+                                                <span>轮换 Token</span>
+                                              </button>
+                                            )}
+                                          </div>
 
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingNodeId(null);
-                                      setConfirmRotateId(null);
-                                    }}
-                                    className="px-3 py-1 rounded-lg text-[12px] cursor-pointer hover:bg-white/10"
-                                    style={{ color: 'var(--fg-text-secondary)' }}
-                                  >
-                                    取消
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={savingEdit}
-                                    onClick={() => void handleSaveEditNode(n.id)}
-                                    className="px-3.5 py-1 rounded-lg text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                    style={{
-                                      backgroundColor: 'var(--fg-primary-tint)',
-                                      border: '1px solid var(--fg-border-focus)',
-                                      color: 'var(--fg-primary)',
-                                    }}
-                                  >
-                                    <Save className="w-3.5 h-3.5" />
-                                    <span>{savingEdit ? '保存中...' : '保存修改'}</span>
-                                  </button>
-                                </div>
-                              </div>
+                                          <div className="flex items-center gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingNodeId(null);
+                                                setConfirmRotateId(null);
+                                              }}
+                                              className="px-3 py-1 rounded-lg text-[12px] cursor-pointer hover:bg-white/10"
+                                              style={{ color: 'var(--fg-text-secondary)' }}
+                                            >
+                                              取消
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={savingEdit}
+                                              onClick={() => void handleSaveEditNode(n.id)}
+                                              className="px-3.5 py-1 rounded-lg text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                              style={{
+                                                backgroundColor: 'var(--fg-primary-tint)',
+                                                border: '1px solid var(--fg-border-focus)',
+                                                color: 'var(--fg-primary)',
+                                              }}
+                                            >
+                                              <Save className="w-3.5 h-3.5" />
+                                              <span>{savingEdit ? '保存中...' : '保存修改'}</span>
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <div className="min-w-0">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <span
+                                              className="w-2 h-2 rounded-full shrink-0"
+                                              style={{
+                                                backgroundColor:
+                                                  n.status === 'online' ? 'var(--fg-status-online)' : 'var(--fg-text-muted)',
+                                              }}
+                                            />
+                                            <span className="text-[14px] font-medium truncate" style={{ color: 'var(--fg-text-strong)' }}>
+                                              {n.name}
+                                            </span>
+                                            <span
+                                              className="px-2 py-0.5 rounded-full text-[10.5px]"
+                                              style={{ backgroundColor: 'var(--fg-primary-tint)', color: 'var(--fg-primary)' }}
+                                            >
+                                              {n.group_name || 'Default'}
+                                            </span>
+                                            {n.region && (
+                                              <span
+                                                className="inline-flex items-center gap-1 text-[11px]"
+                                                style={{ color: 'var(--fg-text-secondary)' }}
+                                              >
+                                                <RegionFlag region={n.region} className="w-[15px] h-[10px]" />
+                                                <span>{regionLabel}</span>
+                                              </span>
+                                            )}
+                                            {n.os && (
+                                              <span
+                                                className="inline-flex items-center gap-1 text-[11px]"
+                                                style={{ color: 'var(--fg-text-muted)' }}
+                                              >
+                                                <OSIcon os={n.os} className="w-3 h-3" />
+                                                <span>{n.os}</span>
+                                              </span>
+                                            )}
+                                          </div>
+                                          {n.token && (
+                                            <div className="fg-mono text-[11px] mt-1 truncate" style={{ color: 'var(--fg-text-secondary)' }}>
+                                              Token: {n.token}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => startEditNode(n)}
+                                            className="px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer hover:bg-white/10"
+                                            style={{
+                                              backgroundColor: 'var(--fg-glass-base-bg)',
+                                              border: '1px solid var(--fg-border-subtle)',
+                                              color: 'var(--fg-text-primary)',
+                                            }}
+                                          >
+                                            <Pencil className="w-3 h-3" />
+                                            <span>编辑</span>
+                                          </button>
+                                          {n.token && (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() => void copyText(`tok-${n.id}`, n.token!)}
+                                                className="px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer"
+                                                style={{
+                                                  backgroundColor: 'var(--fg-glass-base-bg)',
+                                                  border: '1px solid var(--fg-border-subtle)',
+                                                  color: 'var(--fg-text-primary)',
+                                                }}
+                                              >
+                                                {copiedId === `tok-${n.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                                <span>Token</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => void copyText(`cmd-${n.id}`, buildDeploySnippet(n.token!))}
+                                                className="px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer"
+                                                style={{
+                                                  backgroundColor: 'var(--fg-primary-tint)',
+                                                  color: 'var(--fg-primary)',
+                                                }}
+                                              >
+                                                <Terminal className="w-3 h-3" />
+                                                <span>命令</span>
+                                              </button>
+                                            </>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleDeleteNode(n.id, n.name)}
+                                            className="p-1.5 rounded-lg cursor-pointer hover:bg-white/10"
+                                            style={{ color: 'var(--fg-error)' }}
+                                            title="删除节点"
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </SortableNodeManageRow>
+                                );
+                              })}
                             </div>
-                          ) : (
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                    style={{
-                                      backgroundColor:
-                                        n.status === 'online' ? 'var(--fg-status-online)' : 'var(--fg-text-muted)',
-                                    }}
-                                  />
-                                  <span className="text-[14px] font-medium truncate" style={{ color: 'var(--fg-text-strong)' }}>
-                                    {n.name}
-                                  </span>
-                                  <span
-                                    className="px-2 py-0.5 rounded-full text-[10.5px]"
-                                    style={{ backgroundColor: 'var(--fg-primary-tint)', color: 'var(--fg-primary)' }}
-                                  >
-                                    {n.group_name || 'Default'}
-                                  </span>
-                                  {n.region && (
-                                    <span
-                                      className="inline-flex items-center gap-1 text-[11px]"
-                                      style={{ color: 'var(--fg-text-secondary)' }}
-                                    >
-                                      <RegionFlag region={n.region} className="w-[15px] h-[10px]" />
-                                      <span>{regionLabel}</span>
-                                    </span>
-                                  )}
-                                  {n.os && (
-                                    <span
-                                      className="inline-flex items-center gap-1 text-[11px]"
-                                      style={{ color: 'var(--fg-text-muted)' }}
-                                    >
-                                      <OSIcon os={n.os} className="w-3 h-3" />
-                                      <span>{n.os}</span>
-                                    </span>
-                                  )}
-                                </div>
-                                {n.token && (
-                                  <div className="fg-mono text-[11px] mt-1 truncate" style={{ color: 'var(--fg-text-secondary)' }}>
-                                    Token: {n.token}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => startEditNode(n)}
-                                  className="px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer hover:bg-white/10"
-                                  style={{
-                                    backgroundColor: 'var(--fg-glass-base-bg)',
-                                    border: '1px solid var(--fg-border-subtle)',
-                                    color: 'var(--fg-text-primary)',
-                                  }}
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                  <span>编辑</span>
-                                </button>
-                                {n.token && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => void copyText(`tok-${n.id}`, n.token!)}
-                                      className="px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer"
-                                      style={{
-                                        backgroundColor: 'var(--fg-glass-base-bg)',
-                                        border: '1px solid var(--fg-border-subtle)',
-                                        color: 'var(--fg-text-primary)',
-                                      }}
-                                    >
-                                      {copiedId === `tok-${n.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                                      <span>Token</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void copyText(`cmd-${n.id}`, buildDeploySnippet(n.token!))}
-                                      className="px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 cursor-pointer"
-                                      style={{
-                                        backgroundColor: 'var(--fg-primary-tint)',
-                                        color: 'var(--fg-primary)',
-                                      }}
-                                    >
-                                      <Terminal className="w-3 h-3" />
-                                      <span>命令</span>
-                                    </button>
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteNode(n.id, n.name)}
-                                  className="p-1.5 rounded-lg cursor-pointer hover:bg-white/10"
-                                  style={{ color: 'var(--fg-error)' }}
-                                  title="删除节点"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                          </SortableContext>
+                        </DndContext>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -1250,7 +1582,7 @@ export function TelemetryModal() {
               className="fg-glass-nested px-3.5 py-1 rounded-full text-[12px] font-medium cursor-pointer"
               style={{ color: 'var(--fg-primary)' }}
             >
-              {manageMode ? '返回监控视图' : '管理探针节点'}
+              {manageMode ? '返回监控视图' : '管理与排序节点'}
             </button>
             <span className="fg-mono text-[11px] hidden sm:inline" style={{ color: 'var(--fg-text-muted)' }}>
               Esc 关闭
@@ -1261,3 +1593,5 @@ export function TelemetryModal() {
     </div>
   );
 }
+
+export default TelemetryModal;

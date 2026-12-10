@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/html"
@@ -22,33 +23,43 @@ import (
 
 const (
 	faviconCacheTTL    = 7 * 24 * time.Hour
+	negativeCacheTTL   = 10 * time.Minute
 	maxHTMLReadBytes   = 512 * 1024 // 512 KB
-	maxFaviconBytes    = 2 << 20    // 2 MB
-	faviconHTTPTimeout = 6 * time.Second
+	maxFaviconBytes    = 2 << 20    // 2 MB (server-side download cap)
+	maxClientIconBytes = 512 * 1024 // 512 KB (client upload cap)
+	faviconHTTPTimeout = 4 * time.Second
 )
 
 var (
 	ErrFaviconNotFound   = errors.New("favicon not found")
 	ErrInvalidFaviconURL = errors.New("invalid url")
+	ErrInvalidFaviconImg = errors.New("invalid favicon image data")
 )
 
 type faviconMeta struct {
 	ContentType string `json:"content_type"`
 	FetchedAt   int64  `json:"fetched_at"`
 	SourceURL   string `json:"source_url"`
+	Source      string `json:"source,omitempty"` // "server" | "client" (client uploads never expire)
 }
 
 // FaviconResult contains raw icon bytes and MIME type.
 type FaviconResult struct {
 	Data        []byte
 	ContentType string
+	Source      string
 }
 
 // FaviconService fetches, parses, and caches website favicons on disk under data/icons/.
+// It also supports client-uploaded favicons (permanent local cache) so sites unreachable
+// from the server remain cached permanently once synced by any visiting browser.
 type FaviconService struct {
 	iconsDir          string
 	client            *http.Client
 	allowPrivateHosts bool
+
+	negMu    sync.RWMutex
+	negCache map[string]time.Time // cacheKey -> failure expiry time
 }
 
 // NewFaviconService creates a FaviconService saving icons into iconsDir.
@@ -58,6 +69,9 @@ func NewFaviconService(iconsDir string) *FaviconService {
 		iconsDir: iconsDir,
 		client: &http.Client{
 			Timeout: faviconHTTPTimeout,
+			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+			},
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("too many redirects")
@@ -65,6 +79,7 @@ func NewFaviconService(iconsDir string) *FaviconService {
 				return nil
 			},
 		},
+		negCache: make(map[string]time.Time),
 	}
 }
 
@@ -82,7 +97,71 @@ func (s *FaviconService) WithHTTPClient(client *http.Client) *FaviconService {
 	return s
 }
 
+// HasCached reports whether a valid cached icon already exists on disk for rawURL's origin.
+func (s *FaviconService) HasCached(rawURL string) bool {
+	parsed, err := normalizeTargetURL(rawURL)
+	if err != nil {
+		return false
+	}
+	cacheKey := hashString(parsed.Scheme + "://" + parsed.Host)
+	_, ok, _ := s.readCacheEntry(cacheKey)
+	return ok
+}
+
+// FilterMissing returns the subset of URLs whose origins do not yet have a cached icon on disk.
+func (s *FaviconService) FilterMissing(urls []string) []string {
+	seen := make(map[string]struct{}, len(urls))
+	missing := make([]string, 0)
+	for _, raw := range urls {
+		parsed, err := normalizeTargetURL(raw)
+		if err != nil {
+			continue
+		}
+		origin := parsed.Scheme + "://" + parsed.Host
+		if _, dup := seen[origin]; dup {
+			continue
+		}
+		seen[origin] = struct{}{}
+		if !s.HasCached(raw) {
+			missing = append(missing, raw)
+		}
+	}
+	return missing
+}
+
+// StoreClientIcon validates and permanently saves an icon uploaded by a visiting browser
+// under the same origin cache key used by Fetch.
+func (s *FaviconService) StoreClientIcon(rawURL string, data []byte, headerContentType string) (*FaviconResult, error) {
+	parsed, err := normalizeTargetURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 || len(data) > maxClientIconBytes {
+		return nil, fmt.Errorf("%w: size must be between 1 byte and 512 KB", ErrInvalidFaviconImg)
+	}
+
+	ct := detectIconContentType(headerContentType, rawURL, data)
+	if ct == "" {
+		return nil, fmt.Errorf("%w: unsupported image format", ErrInvalidFaviconImg)
+	}
+
+	origin := parsed.Scheme + "://" + parsed.Host
+	cacheKey := hashString(origin)
+	res := &FaviconResult{
+		Data:        data,
+		ContentType: ct,
+		Source:      "client",
+	}
+	if err := s.writeCache(cacheKey, "client-sync://"+parsed.Host, res, "client"); err != nil {
+		return nil, err
+	}
+	s.clearNegativeCache(cacheKey)
+	return res, nil
+}
+
 // Fetch returns a cached or freshly fetched favicon for rawURL.
+// Client-synced icons never expire; expired server-fetched icons gracefully fall back
+// to stale disk data if re-fetching fails (e.g. site blocked from server).
 func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResult, error) {
 	parsed, err := normalizeTargetURL(rawURL)
 	if err != nil {
@@ -95,8 +174,17 @@ func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResu
 	origin := parsed.Scheme + "://" + parsed.Host
 	cacheKey := hashString(origin)
 
-	if cached, ok := s.readCache(cacheKey); ok {
-		return cached, nil
+	stale, hasDisk, fresh := s.readCacheEntry(cacheKey)
+	if hasDisk && fresh {
+		return stale, nil
+	}
+
+	// Avoid blocking repeatedly for blocked/unreachable origins within the short negative TTL.
+	if s.isNegativeCached(cacheKey) {
+		if hasDisk {
+			return stale, nil
+		}
+		return nil, ErrFaviconNotFound
 	}
 
 	// Step 1: Try parsing HTML <link rel="icon"> tags on target page.
@@ -115,12 +203,45 @@ func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResu
 		}
 		res, err := s.downloadIcon(ctx, iconURL)
 		if err == nil && len(res.Data) > 0 {
-			s.writeCache(cacheKey, iconURL, res)
+			res.Source = "server"
+			_ = s.writeCache(cacheKey, iconURL, res, "server")
+			s.clearNegativeCache(cacheKey)
 			return res, nil
 		}
 	}
 
+	s.setNegativeCache(cacheKey)
+	if hasDisk {
+		// Never break a previously working cached icon just because refresh failed.
+		return stale, nil
+	}
 	return nil, ErrFaviconNotFound
+}
+
+func (s *FaviconService) isNegativeCached(key string) bool {
+	s.negMu.RLock()
+	exp, ok := s.negCache[key]
+	s.negMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		s.clearNegativeCache(key)
+		return false
+	}
+	return true
+}
+
+func (s *FaviconService) setNegativeCache(key string) {
+	s.negMu.Lock()
+	s.negCache[key] = time.Now().Add(negativeCacheTTL)
+	s.negMu.Unlock()
+}
+
+func (s *FaviconService) clearNegativeCache(key string) {
+	s.negMu.Lock()
+	delete(s.negCache, key)
+	s.negMu.Unlock()
 }
 
 func (s *FaviconService) discoverIconURLs(ctx context.Context, pageURL *url.URL) []string {
@@ -229,6 +350,12 @@ func detectIconContentType(headerCT, iconURL string, data []byte) string {
 	lowerHeader := strings.ToLower(strings.TrimSpace(strings.Split(headerCT, ";")[0]))
 	trimmed := bytes.TrimSpace(data)
 
+	// Reject obvious HTML error pages masquerading as icons.
+	lowerPrefix := bytes.ToLower(trimmed[:min(len(trimmed), 64)])
+	if bytes.HasPrefix(lowerPrefix, []byte("<!doctype")) || bytes.HasPrefix(lowerPrefix, []byte("<html")) {
+		return ""
+	}
+
 	// Detect SVG by content or header.
 	if lowerHeader == "image/svg+xml" ||
 		bytes.HasPrefix(trimmed, []byte("<svg")) ||
@@ -241,6 +368,14 @@ func detectIconContentType(headerCT, iconURL string, data []byte) string {
 		return "image/x-icon"
 	}
 
+	// Detect AVIF ISO-BMFF header.
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		brand := string(data[8:12])
+		if brand == "avif" || brand == "avis" {
+			return "image/avif"
+		}
+	}
+
 	sniffed := strings.ToLower(strings.Split(http.DetectContentType(data), ";")[0])
 	if strings.HasPrefix(sniffed, "image/") {
 		return sniffed
@@ -248,52 +383,58 @@ func detectIconContentType(headerCT, iconURL string, data []byte) string {
 	if strings.HasPrefix(lowerHeader, "image/") {
 		return lowerHeader
 	}
-	if strings.HasSuffix(strings.ToLower(iconURL), ".ico") && !bytes.HasPrefix(bytes.ToLower(trimmed), []byte("<!doctype")) && !bytes.HasPrefix(bytes.ToLower(trimmed), []byte("<html")) {
+	if strings.HasSuffix(strings.ToLower(iconURL), ".ico") {
 		return "image/x-icon"
 	}
 	return ""
 }
 
-func (s *FaviconService) readCache(key string) (*FaviconResult, bool) {
+// readCacheEntry returns (result, existsOnDisk, isFresh).
+// Client-uploaded favicons are always considered fresh so blocked-site icons never expire.
+func (s *FaviconService) readCacheEntry(key string) (*FaviconResult, bool, bool) {
 	metaPath := filepath.Join(s.iconsDir, key+".meta.json")
 	binPath := filepath.Join(s.iconsDir, key+".bin")
 
 	metaBytes, err := os.ReadFile(metaPath)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	var meta faviconMeta
 	if err := json.Unmarshal(metaBytes, &meta); err != nil {
-		return nil, false
-	}
-	if time.Since(time.Unix(meta.FetchedAt, 0)) > faviconCacheTTL {
-		return nil, false
+		return nil, false, false
 	}
 	data, err := os.ReadFile(binPath)
 	if err != nil || len(data) == 0 {
-		return nil, false
+		return nil, false, false
 	}
+	fresh := meta.Source == "client" || time.Since(time.Unix(meta.FetchedAt, 0)) <= faviconCacheTTL
 	return &FaviconResult{
 		Data:        data,
 		ContentType: meta.ContentType,
-	}, true
+		Source:      meta.Source,
+	}, true, fresh
 }
 
-func (s *FaviconService) writeCache(key, sourceURL string, res *FaviconResult) {
+func (s *FaviconService) writeCache(key, sourceURL string, res *FaviconResult, source string) error {
 	if s.iconsDir == "" {
-		return
+		return nil
 	}
-	_ = os.MkdirAll(s.iconsDir, 0o755)
+	if err := os.MkdirAll(s.iconsDir, 0o755); err != nil {
+		return err
+	}
 	metaBytes, err := json.Marshal(faviconMeta{
 		ContentType: res.ContentType,
 		FetchedAt:   time.Now().Unix(),
 		SourceURL:   sourceURL,
+		Source:      source,
 	})
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(filepath.Join(s.iconsDir, key+".bin"), res.Data, 0o644)
-	_ = os.WriteFile(filepath.Join(s.iconsDir, key+".meta.json"), metaBytes, 0o644)
+	if err := os.WriteFile(filepath.Join(s.iconsDir, key+".bin"), res.Data, 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(s.iconsDir, key+".meta.json"), metaBytes, 0o644)
 }
 
 func normalizeTargetURL(raw string) (*url.URL, error) {
