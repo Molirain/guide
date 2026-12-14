@@ -18,6 +18,9 @@ type Config struct {
 	EnableMockNodes        bool
 	MaxUploadMB            int64
 	TelemetryRetentionDays int
+	FaviconClientCert      string
+	FaviconClientKey       string
+	FaviconCACert          string
 	GinMode                string
 }
 
@@ -45,6 +48,10 @@ func Load() *Config {
 		}
 	}
 
+	faviconClientCert := strings.TrimSpace(os.Getenv("FAVICON_CLIENT_CERT"))
+	faviconClientKey := strings.TrimSpace(os.Getenv("FAVICON_CLIENT_KEY"))
+	faviconCACert := strings.TrimSpace(os.Getenv("FAVICON_CA_CERT"))
+
 	corsRaw := strings.TrimSpace(os.Getenv("CORS_ORIGINS"))
 	var corsOrigins []string
 	if corsRaw == "" {
@@ -68,6 +75,9 @@ func Load() *Config {
 		EnableMockNodes:        enableMock,
 		MaxUploadMB:            maxUploadMB,
 		TelemetryRetentionDays: retentionDays,
+		FaviconClientCert:      faviconClientCert,
+		FaviconClientKey:       faviconClientKey,
+		FaviconCACert:          faviconCACert,
 		GinMode:                ginMode,
 	}
 }

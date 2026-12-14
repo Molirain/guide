@@ -30,12 +30,21 @@ function hashCode(str: string): number {
   return Math.abs(h);
 }
 
-function extractHost(rawUrl: string): string {
+function parseUrlParts(rawUrl: string): { origin: string; host: string; hasCustomPort: boolean } {
   try {
-    const normalized = rawUrl.includes('://') ? rawUrl : `https://${rawUrl}`;
-    return new URL(normalized).hostname;
+    const normalized = rawUrl.includes('://') ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+    const u = new URL(normalized);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return { origin: '', host: '', hasCustomPort: false };
+    }
+    const hasCustomPort = Boolean(u.port && u.port !== '80' && u.port !== '443');
+    return {
+      origin: `${u.protocol}//${u.host}`,
+      host: u.hostname,
+      hasCustomPort,
+    };
   } catch {
-    return '';
+    return { origin: '', host: '', hasCustomPort: false };
   }
 }
 
@@ -74,8 +83,20 @@ export function SiteIcon({
     if (cleanUrl) {
       const verSuffix = cacheVersion > 0 ? `&v=${cacheVersion}` : '';
       list.push(`/api/v1/favicon?url=${encodeURIComponent(cleanUrl)}${verSuffix}`);
-      const host = extractHost(cleanUrl);
-      if (host) {
+
+      const { origin, host, hasCustomPort } = parseUrlParts(cleanUrl);
+      // Direct browser <img> hits preserve custom ports (e.g. :8443), attach browser mTLS
+      // client certificates automatically (e.g. Win11 AutoSelectCertificateForUrls), and bypass CORS.
+      if (origin) {
+        list.push(`${origin}/favicon.ico`);
+        list.push(`${origin}/favicon.svg`);
+        list.push(`${origin}/favicon.png`);
+        list.push(`${origin}/apple-touch-icon.png`);
+        list.push(`${origin}/images/favicon-32x32.png`);
+      }
+
+      // Public third-party icon aggregators only support standard 80/443 public domains.
+      if (host && !hasCustomPort) {
         list.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
         list.push(`https://icon.horse/icon/${encodeURIComponent(host)}`);
         list.push(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`);
@@ -100,7 +121,7 @@ export function SiteIcon({
         : 'w-7 h-7 rounded-md text-[13px]';
 
   const currentSrc = tierIdx < candidates.length ? candidates[tierIdx] : null;
-  const label = (title.trim() || extractHost(url) || '?').charAt(0).toUpperCase();
+  const label = (title.trim() || parseUrlParts(url).host || '?').charAt(0).toUpperCase();
   const swatch = MONOGRAM_SWATCHES[hashCode(title + url) % MONOGRAM_SWATCHES.length];
 
   const advanceTier = () => {

@@ -38,13 +38,17 @@ function bumpFaviconCacheVersion(rawUrl: string) {
   }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 4000): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = 4000,
+  credentials: RequestCredentials = 'omit',
+): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
       mode: 'cors',
-      credentials: 'omit',
+      credentials,
       cache: 'force-cache',
       signal: controller.signal,
     });
@@ -128,32 +132,49 @@ async function fetchFaviconBlobViaBrowser(targetUrl: string): Promise<Blob | nul
   if (!origin) return null;
 
   let host = '';
+  let hasCustomPort = false;
   try {
-    host = new URL(origin).hostname;
+    const parsed = new URL(origin);
+    host = parsed.hostname;
+    hasCustomPort = Boolean(parsed.port && parsed.port !== '80' && parsed.port !== '443');
   } catch {
     return null;
   }
   if (!host) return null;
 
-  const sources = [
-    `https://icon.horse/icon/${encodeURIComponent(host)}`,
-    `https://unavatar.io/${encodeURIComponent(host)}?fallback=false`,
-    `https://favicon.im/${encodeURIComponent(host)}?larger=true`,
-    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`,
-    `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`,
-    `${origin}/favicon.ico`,
+  // For direct origin requests, use credentials: 'include' so browsers attach mTLS client certificates!
+  // (Chromium/Edge omits TLS client certs when credentials is 'omit'.)
+  const originSources: { url: string; credentials: RequestCredentials }[] = [
+    { url: `${origin}/favicon.ico`, credentials: 'include' },
+    { url: `${origin}/favicon.svg`, credentials: 'include' },
+    { url: `${origin}/favicon.png`, credentials: 'include' },
+    { url: `${origin}/images/favicon-32x32.png`, credentials: 'include' },
+    { url: `${origin}/apple-touch-icon.png`, credentials: 'include' },
   ];
+
+  // Public CORS favicon providers (require credentials: 'omit' for ACAO: *; only useful on standard ports)
+  const publicSources: { url: string; credentials: RequestCredentials }[] = hasCustomPort
+    ? []
+    : [
+        { url: `https://icon.horse/icon/${encodeURIComponent(host)}`, credentials: 'omit' },
+        { url: `https://unavatar.io/${encodeURIComponent(host)}?fallback=false`, credentials: 'omit' },
+        { url: `https://favicon.im/${encodeURIComponent(host)}?larger=true`, credentials: 'omit' },
+        { url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`, credentials: 'omit' },
+        { url: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`, credentials: 'omit' },
+      ];
+
+  const sources = hasCustomPort ? originSources : [...publicSources, ...originSources];
 
   for (const src of sources) {
     try {
-      const resp = await fetchWithTimeout(src, 3800);
+      const resp = await fetchWithTimeout(src.url, 3800, src.credentials);
       if (!resp.ok) continue;
       const blob = await resp.blob();
       if (await validateIconBlob(blob)) {
         return blob;
       }
     } catch {
-      // Expected on CORS-restricted or unreachable providers; try next candidate silently.
+      // Expected on CORS-restricted or unreachable origins; try next candidate silently.
     }
   }
   return null;

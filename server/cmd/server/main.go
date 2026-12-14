@@ -69,6 +69,11 @@ func main() {
 
 	bingSvc := service.NewBingService(cfg.CacheDir())
 	faviconSvc := service.NewFaviconService(cfg.IconsDir())
+	if err := faviconSvc.WithMTLS(cfg.FaviconClientCert, cfg.FaviconClientKey, cfg.FaviconCACert); err != nil {
+		log.Printf("warning: favicon mTLS disabled due to config error: %v", err)
+	} else if cfg.FaviconClientCert != "" {
+		log.Printf("favicon fetcher mTLS client certificate enabled")
+	}
 
 	router := api.NewRouter(api.Dependencies{
 		Config:    cfg,

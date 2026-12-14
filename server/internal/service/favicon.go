@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -95,6 +97,66 @@ func (s *FaviconService) WithHTTPClient(client *http.Client) *FaviconService {
 		s.client = client
 	}
 	return s
+}
+
+// WithMTLS configures optional client certificate + custom CA for fetching favicons from mTLS-protected origins.
+// Client certificates are only presented when an upstream HTTPS server explicitly requests one during TLS handshake.
+func (s *FaviconService) WithMTLS(clientCertPath, clientKeyPath, caCertPath string) error {
+	if clientCertPath == "" && clientKeyPath == "" && caCertPath == "" {
+		return nil
+	}
+	if (clientCertPath != "") != (clientKeyPath != "") {
+		return fmt.Errorf("both FAVICON_CLIENT_CERT and FAVICON_CLIENT_KEY must be set together")
+	}
+
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if clientCertPath != "" && clientKeyPath != "" {
+		initial, err := tls.LoadX509KeyPair(clientCertPath, clientKeyPath)
+		if err != nil {
+			return fmt.Errorf("load favicon mTLS keypair: %w", err)
+		}
+		var mu sync.Mutex
+		cached := initial
+		tlsCfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if reloaded, err := tls.LoadX509KeyPair(clientCertPath, clientKeyPath); err == nil {
+				cached = reloaded
+			}
+			out := cached
+			return &out, nil
+		}
+	}
+
+	if caCertPath != "" {
+		caPEM, err := os.ReadFile(caCertPath)
+		if err != nil {
+			return fmt.Errorf("read FAVICON_CA_CERT: %w", err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return fmt.Errorf("parse FAVICON_CA_CERT: no valid PEM certificates found")
+		}
+		tlsCfg.RootCAs = pool
+	}
+
+	s.client = &http.Client{
+		Timeout: faviconHTTPTimeout,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: tlsCfg,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+	return nil
 }
 
 // HasCached reports whether a valid cached icon already exists on disk for rawURL's origin.

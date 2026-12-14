@@ -33,3 +33,7 @@ services:
       ENABLE_MOCK_NODES: "${ENABLE_MOCK_NODES:-false}"
       # 允许跨域来源列表（逗号分隔）
       CORS_ORIGINS: "${CORS_ORIGINS:-*}"
+      # 可选：若书签中包含自建 mTLS 站点，可挂载客户端证书让后端直接抓取并永久缓存图标
+      FAVICON_CLIENT_CERT: "${FAVICON_CLIENT_CERT:-}"
+      FAVICON_CLIENT_KEY: "${FAVICON_CLIENT_KEY:-}"
+      FAVICON_CA_CERT: "${FAVICON_CA_CERT:-}"
