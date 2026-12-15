@@ -1,0 +1,80 @@
+package webembed
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestRegisterStaticFSCacheHeadersAndETag(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+
+	mockFS := fstest.MapFS{
+		"index.html":           {Data: []byte("<!doctype html><title>FocusGuide</title>")},
+		"sw.js":                {Data: []byte("const BUILD_ID = 'test';")},
+		"manifest.webmanifest": {Data: []byte(`{"name":"FocusGuide"}`)},
+		"assets/app-12345.js":  {Data: []byte("console.log('ok');")},
+	}
+	RegisterStaticFS(r, mockFS)
+
+	// 1. /sw.js must be no-store + Service-Worker-Allowed: /
+	swRec := httptest.NewRecorder()
+	r.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /sw.js, got %d", swRec.Code)
+	}
+	if !strings.Contains(swRec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected no-store on /sw.js, got %q", swRec.Header().Get("Cache-Control"))
+	}
+	if swRec.Header().Get("Service-Worker-Allowed") != "/" {
+		t.Fatalf("expected Service-Worker-Allowed: /, got %q", swRec.Header().Get("Service-Worker-Allowed"))
+	}
+
+	// 2. /assets/* must be 1-year immutable + ETag / 304
+	assetRec := httptest.NewRecorder()
+	r.ServeHTTP(assetRec, httptest.NewRequest(http.MethodGet, "/assets/app-12345.js", nil))
+	if assetRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for asset, got %d", assetRec.Code)
+	}
+	if !strings.Contains(assetRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control on /assets/*, got %q", assetRec.Header().Get("Cache-Control"))
+	}
+	assetETag := assetRec.Header().Get("ETag")
+	if assetETag == "" {
+		t.Fatalf("expected ETag on /assets/*")
+	}
+	asset304Req := httptest.NewRequest(http.MethodGet, "/assets/app-12345.js", nil)
+	asset304Req.Header.Set("If-None-Match", assetETag)
+	asset304Rec := httptest.NewRecorder()
+	r.ServeHTTP(asset304Rec, asset304Req)
+	if asset304Rec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on matching asset ETag, got %d", asset304Rec.Code)
+	}
+
+	// 3. Root / returns index.html with no-cache + ETag -> 304
+	rootRec := httptest.NewRecorder()
+	r.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rootRec.Code != http.StatusOK || rootRec.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("unexpected root response: status=%d cc=%q", rootRec.Code, rootRec.Header().Get("Cache-Control"))
+	}
+	rootETag := rootRec.Header().Get("ETag")
+	root304Req := httptest.NewRequest(http.MethodGet, "/", nil)
+	root304Req.Header.Set("If-None-Match", rootETag)
+	root304Rec := httptest.NewRecorder()
+	r.ServeHTTP(root304Rec, root304Req)
+	if root304Rec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on matching root ETag, got %d", root304Rec.Code)
+	}
+
+	// 4. Missing asset returns 404 instead of SPA HTML fallback
+	missingRec := httptest.NewRecorder()
+	r.ServeHTTP(missingRec, httptest.NewRequest(http.MethodGet, "/assets/old-deleted.js", nil))
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing asset, got %d", missingRec.Code)
+	}
+}

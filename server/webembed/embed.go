@@ -28,6 +28,11 @@ func RegisterStaticHandler(r *gin.Engine) {
 	if err != nil {
 		return
 	}
+	RegisterStaticFS(r, distFS)
+}
+
+// RegisterStaticFS registers the SPA and static asset routes against an arbitrary fs.FS.
+func RegisterStaticFS(r *gin.Engine, distFS fs.FS) {
 	etags := buildETagIndex(distFS)
 	fileServer := http.FileServer(http.FS(distFS))
 
@@ -62,9 +67,27 @@ func RegisterStaticHandler(r *gin.Engine) {
 			}
 		}
 
+		// Never fall back to HTML for missing JS/CSS/SW/manifest/asset files.
+		if isDirectAssetPath(cleanPath) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+
 		// SPA fallback to index.html
 		serveIndex(c, distFS, etags["index.html"])
 	})
+}
+
+func isDirectAssetPath(cleanPath string) bool {
+	if strings.HasPrefix(cleanPath, "assets/") {
+		return true
+	}
+	switch cleanPath {
+	case "sw.js", "manifest.webmanifest", "favicon.svg", "favicon.ico", "robots.txt":
+		return true
+	default:
+		return false
+	}
 }
 
 func serveIndex(c *gin.Context, distFS fs.FS, etag string) {

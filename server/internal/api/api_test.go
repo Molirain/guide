@@ -968,17 +968,4 @@ func TestBootstrapETagRevisionAndWSDataSync(t *testing.T) {
 	if boot2.Revision != syncMsg.Revision {
 		t.Fatalf("expected bootstrap revision %d to match WS data_sync %d", boot2.Revision, syncMsg.Revision)
 	}
-
-	// 5. Verify embedded sw.js is served with no-store and Service-Worker-Allowed header.
-	swRec := httptest.NewRecorder()
-	env.router.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
-	if swRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for /sw.js, got %d", swRec.Code)
-	}
-	if !strings.Contains(swRec.Header().Get("Cache-Control"), "no-store") {
-		t.Fatalf("expected no-store Cache-Control on /sw.js, got %q", swRec.Header().Get("Cache-Control"))
-	}
-	if swRec.Header().Get("Service-Worker-Allowed") != "/" {
-		t.Fatalf("expected Service-Worker-Allowed: /, got %q", swRec.Header().Get("Service-Worker-Allowed"))
-	}
 }
