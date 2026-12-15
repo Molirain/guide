@@ -621,6 +621,42 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 		t.Fatalf("expected 200 healed favicon PNG from disk cache, got %d", healedRec.Code)
 	}
 
+	// POST /api/v1/favicon/refresh purges existing cache and re-fetches from server cleanly.
+	refreshGoodRec, refreshGoodEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/refresh", map[string]any{
+		"url": "https://good.example.com",
+	}, nil)
+	if refreshGoodRec.Code != http.StatusOK || favHits.Load() < 2 {
+		t.Fatalf("expected refresh to bypass disk cache and re-fetch good.example.com (hits=%d), got %d %s", favHits.Load(), refreshGoodRec.Code, refreshGoodRec.Body.String())
+	}
+	var refreshGoodData struct {
+		Cached bool   `json:"cached"`
+		Source string `json:"source"`
+	}
+	_ = json.Unmarshal(refreshGoodEnv.Data, &refreshGoodData)
+	if !refreshGoodData.Cached || refreshGoodData.Source != "server" {
+		t.Fatalf("expected cached=true source=server on refresh, got %+v", refreshGoodData)
+	}
+
+	// Refreshing missing.example.com purges the old client-cached icon and reports cached=false.
+	refreshMissRec, refreshMissEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/refresh", map[string]any{
+		"url": "https://missing.example.com",
+	}, nil)
+	if refreshMissRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on refresh miss, got %d", refreshMissRec.Code)
+	}
+	var refreshMissData struct {
+		Cached bool `json:"cached"`
+	}
+	_ = json.Unmarshal(refreshMissEnv.Data, &refreshMissData)
+	if refreshMissData.Cached {
+		t.Fatalf("expected cached=false after refreshing unreachable origin")
+	}
+	afterPurgeRec := httptest.NewRecorder()
+	env.router.ServeHTTP(afterPurgeRec, missingReq)
+	if afterPurgeRec.Code != http.StatusNotFound {
+		t.Fatalf("expected old client cache to be purged on refresh, got %d", afterPurgeRec.Code)
+	}
+
 	// Reject HTML payload disguised as favicon upload.
 	badFavRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/cache", map[string]any{
 		"url":      "https://bad.example.com",

@@ -99,9 +99,9 @@ export function SiteIcon({
       }
 
       // Public third-party icon aggregators only support standard 80/443 public domains.
+      // Intentionally omit icon.horse because it returns HTTP 200 synthetic gray letter squares on misses.
       if (host && !hasCustomPort) {
         list.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
-        list.push(`https://icon.horse/icon/${encodeURIComponent(host)}`);
         list.push(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`);
       }
     }
@@ -155,7 +155,14 @@ export function SiteIcon({
           decoding="async"
           draggable={false}
           onLoad={(e) => {
-            if (e.currentTarget.naturalWidth === 0 || e.currentTarget.naturalHeight === 0) {
+            const w = e.currentTarget.naturalWidth;
+            const h = e.currentTarget.naturalHeight;
+            if (w === 0 || h === 0) {
+              advanceTier();
+              return;
+            }
+            // Google S2 returns a 16x16 generic default globe when a domain is unindexed even with sz=128.
+            if (currentSrc.includes('google.com/s2/favicons') && w <= 16 && h <= 16) {
               advanceTier();
               return;
             }

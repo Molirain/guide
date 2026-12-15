@@ -3,7 +3,8 @@ import { Calendar, Pencil, Pin, Trash2, Upload, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { SiteIcon } from '@/components/SiteIcon';
 import { daysUntilDate } from '@/lib/format';
-import { syncSingleFavicon } from '@/lib/faviconSync';
+import { api } from '@/lib/api';
+import { bumpFaviconCacheVersion, syncSingleFavicon } from '@/lib/faviconSync';
 import type { Countdown } from '@/types';
 
 export function BookmarkWidgetModal() {
@@ -84,8 +85,27 @@ export function BookmarkWidgetModal() {
         setTitle(pretty.charAt(0).toUpperCase() + pretty.slice(1));
       }
       setIconType('auto');
+
+      // Step 1: Purge any stale/poisoned server cache and let the backend scrape HTML <link rel="icon"> first.
+      let serverCached = false;
+      try {
+        const res = await api.refreshFavicon(normalizedUrl);
+        serverCached = Boolean(res?.cached);
+      } catch {
+        serverCached = false;
+      }
+
+      // Always bump cache version so <SiteIcon /> immediately drops any old cached image.
+      bumpFaviconCacheVersion(normalizedUrl);
+
+      if (serverCached) {
+        showToast('已从目标网站重新拉取并缓存图标', 'success');
+        return;
+      }
+
+      // Step 2: Only if the server cannot reach the site (e.g. blocked or mTLS), try visitor's browser network.
       const synced = await syncSingleFavicon(normalizedUrl, true);
-      showToast(synced ? '已通过当前浏览器网络拉取并缓存图标到服务端' : '已更新图标实时预览', 'info');
+      showToast(synced ? '已通过当前浏览器网络拉取并缓存图标到服务端' : '已切换为浏览器直连图标预览', 'info');
     } catch {
       showToast('请输入合法的网址', 'error');
     }

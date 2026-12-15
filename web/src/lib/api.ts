@@ -222,7 +222,12 @@ export const api = {
       method: 'DELETE',
     }),
 
-  // Favicons (check missing server cache + upload browser-fetched icon for permanent disk cache)
+  // Favicons (server refresh, check missing server cache + upload browser-fetched icon for permanent disk cache)
+  refreshFavicon: (url: string) =>
+    request<{ cached: boolean; source?: string; content_type?: string; size_bytes?: number }>('/favicon/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
   checkMissingFavicons: (urls: string[]) =>
     request<{ missing_urls: string[] }>('/favicon/check', {
       method: 'POST',

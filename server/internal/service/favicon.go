@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,8 @@ const (
 	maxHTMLReadBytes   = 512 * 1024 // 512 KB
 	maxFaviconBytes    = 2 << 20    // 2 MB (server-side download cap)
 	maxClientIconBytes = 512 * 1024 // 512 KB (client upload cap)
-	faviconHTTPTimeout = 4 * time.Second
+	faviconHTTPTimeout = 6 * time.Second
+	faviconUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 var (
@@ -221,6 +223,30 @@ func (s *FaviconService) StoreClientIcon(rawURL string, data []byte, headerConte
 	return res, nil
 }
 
+// DeleteCache removes any cached favicon files (including client-uploaded entries) and negative cache for rawURL's origin.
+func (s *FaviconService) DeleteCache(rawURL string) error {
+	parsed, err := normalizeTargetURL(rawURL)
+	if err != nil {
+		return err
+	}
+	origin := parsed.Scheme + "://" + parsed.Host
+	cacheKey := hashString(origin)
+	s.clearNegativeCache(cacheKey)
+	if s.iconsDir != "" {
+		_ = os.Remove(filepath.Join(s.iconsDir, cacheKey+".bin"))
+		_ = os.Remove(filepath.Join(s.iconsDir, cacheKey+".meta.json"))
+	}
+	return nil
+}
+
+// Refresh purges any existing cache entry for rawURL's origin and immediately attempts a fresh server-side fetch.
+func (s *FaviconService) Refresh(ctx context.Context, rawURL string) (*FaviconResult, error) {
+	if err := s.DeleteCache(rawURL); err != nil {
+		return nil, err
+	}
+	return s.Fetch(ctx, rawURL)
+}
+
 // Fetch returns a cached or freshly fetched favicon for rawURL.
 // Client-synced icons never expire; expired server-fetched icons gracefully fall back
 // to stale disk data if re-fetching fails (e.g. site blocked from server).
@@ -251,11 +277,21 @@ func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResu
 
 	// Step 1: Try parsing HTML <link rel="icon"> tags on target page.
 	candidates := s.discoverIconURLs(ctx, parsed)
-	// Always append standard /favicon.ico fallback at the end.
-	fallback := origin + "/favicon.ico"
-	candidates = appendUnique(candidates, fallback)
+	// Always append common standard icon paths as fallbacks at the end.
+	for _, p := range []string{"/favicon.ico", "/favicon.svg", "/favicon.png", "/apple-touch-icon.png", "/logo.png", "/logo.svg"} {
+		candidates = appendUnique(candidates, origin+p)
+	}
 
 	for _, iconURL := range candidates {
+		if strings.HasPrefix(iconURL, "data:") {
+			if data, ct, ok := parseDataURIIcon(iconURL); ok {
+				res := &FaviconResult{Data: data, ContentType: ct, Source: "server"}
+				_ = s.writeCache(cacheKey, "data-uri", res, "server")
+				s.clearNegativeCache(cacheKey)
+				return res, nil
+			}
+			continue
+		}
 		u, err := url.Parse(iconURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			continue
@@ -311,8 +347,9 @@ func (s *FaviconService) discoverIconURLs(ctx context.Context, pageURL *url.URL)
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; FocusGuide/1.0)")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	req.Header.Set("User-Agent", faviconUserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -354,14 +391,22 @@ func (s *FaviconService) discoverIconURLs(ctx context.Context, pageURL *url.URL)
 					href = strings.TrimSpace(attr.Val)
 				}
 			}
-			if href != "" && !strings.HasPrefix(href, "data:") {
-				resolved, err := baseURL.Parse(href)
-				if err == nil && (resolved.Scheme == "http" || resolved.Scheme == "https") {
-					switch {
-					case containsRelToken(rel, "icon"):
-						primaryIcons = appendUnique(primaryIcons, resolved.String())
-					case strings.Contains(rel, "apple-touch-icon"):
-						touchIcons = appendUnique(touchIcons, resolved.String())
+			if href != "" {
+				if strings.HasPrefix(strings.ToLower(href), "data:image/") {
+					if containsRelToken(rel, "icon") {
+						primaryIcons = appendUnique(primaryIcons, href)
+					} else if strings.Contains(rel, "apple-touch-icon") {
+						touchIcons = appendUnique(touchIcons, href)
+					}
+				} else {
+					resolved, err := baseURL.Parse(href)
+					if err == nil && (resolved.Scheme == "http" || resolved.Scheme == "https") {
+						switch {
+						case containsRelToken(rel, "icon"):
+							primaryIcons = appendUnique(primaryIcons, resolved.String())
+						case strings.Contains(rel, "apple-touch-icon"):
+							touchIcons = appendUnique(touchIcons, resolved.String())
+						}
 					}
 				}
 			}
@@ -380,7 +425,7 @@ func (s *FaviconService) downloadIcon(ctx context.Context, iconURL string) (*Fav
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; FocusGuide/1.0)")
+	req.Header.Set("User-Agent", faviconUserAgent)
 	req.Header.Set("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/x-icon,image/*,*/*;q=0.8")
 
 	resp, err := s.client.Do(req)
@@ -549,4 +594,35 @@ func appendUnique(list []string, item string) []string {
 func hashString(v string) string {
 	sum := sha256.Sum256([]byte(v))
 	return hex.EncodeToString(sum[:16])
+}
+
+func parseDataURIIcon(raw string) ([]byte, string, bool) {
+	comma := strings.IndexByte(raw, ',')
+	if comma <= 5 {
+		return nil, "", false
+	}
+	header := raw[5:comma]
+	payload := raw[comma+1:]
+	isBase64 := strings.HasSuffix(strings.ToLower(header), ";base64")
+	mime := strings.ToLower(strings.TrimSuffix(header, ";base64"))
+	if semi := strings.IndexByte(mime, ';'); semi >= 0 {
+		mime = mime[:semi]
+	}
+	var data []byte
+	var err error
+	if isBase64 {
+		data, err = base64.StdEncoding.DecodeString(payload)
+	} else {
+		var unescaped string
+		unescaped, err = url.PathUnescape(payload)
+		data = []byte(unescaped)
+	}
+	if err != nil || len(data) == 0 || len(data) > maxFaviconBytes {
+		return nil, "", false
+	}
+	ct := detectIconContentType(mime, "", data)
+	if ct == "" {
+		return nil, "", false
+	}
+	return data, ct, true
 }

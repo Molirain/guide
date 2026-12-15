@@ -77,13 +77,13 @@ export function App() {
     };
   }, [hydrateFromServer, setAppUpdateAvailable]);
 
-  // Silently heal missing server favicon caches (e.g. sites blocked from server) using visitor's browser network
+  // Silently heal missing server favicon caches (e.g. sites blocked from server) after server scrape settles.
   useEffect(() => {
     const canWrite = !authStatus.auth_required || authStatus.authenticated;
     if (!canWrite || bookmarks.length === 0) return;
     const timer = window.setTimeout(() => {
       void syncMissingFavicons(bookmarks, canWrite);
-    }, 600);
+    }, 2500);
     return () => window.clearTimeout(timer);
   }, [bookmarks, authStatus.auth_required, authStatus.authenticated]);
 

@@ -80,7 +80,7 @@ export function subscribeFaviconCache(listener: () => void): () => void {
   };
 }
 
-function bumpFaviconCacheVersion(rawUrl: string) {
+export function bumpFaviconCacheVersion(rawUrl: string) {
   const origin = normalizeOrigin(rawUrl);
   if (!origin) return;
   versionMap.set(origin, (versionMap.get(origin) ?? 0) + 1);
@@ -224,8 +224,10 @@ async function probeOriginPaths(
 }
 
 /**
- * Attempts to fetch a high-res favicon via the visiting user's browser network
- * (which can reach sites blocked from the server when the visitor's browser has proxy/access).
+ * Attempts to fetch a genuine high-res favicon via the visiting user's browser network
+ * (only for origins unreachable from the server, e.g. blocked or internal/mTLS sites).
+ * Deliberately avoids aggregators like icon.horse that return HTTP 200 synthetic letter-tile
+ * placeholders, which would otherwise poison the permanent server cache.
  */
 async function fetchFaviconBlobViaBrowser(targetUrl: string): Promise<Blob | null> {
   const origin = normalizeOrigin(targetUrl);
@@ -242,16 +244,32 @@ async function fetchFaviconBlobViaBrowser(targetUrl: string): Promise<Blob | nul
   }
   if (!host) return null;
 
-  // 1. Public CORS favicon providers (only useful on standard 80/443 public domains)
+  // 1. Direct origin probe first (always prefers the site's own icon).
+  //    - Same-origin: use 'same-origin'
+  //    - Cross-origin: try 'omit' FIRST (succeeds cleanly on origins returning Access-Control-Allow-Origin: *,
+  //      which browsers forbid under credentials: 'include'), and only escalate to 'include' if rejected.
+  if (typeof window !== 'undefined' && origin === window.location.origin) {
+    const sameRes = await probeOriginPaths(origin, 'same-origin');
+    if (sameRes.status === 'found') return sameRes.blob;
+  } else {
+    const omitRes = await probeOriginPaths(origin, 'omit');
+    if (omitRes.status === 'found') {
+      return omitRes.blob;
+    }
+    if (omitRes.status === 'needs_credentials') {
+      const credRes = await probeOriginPaths(origin, 'include');
+      if (credRes.status === 'found') {
+        return credRes.blob;
+      }
+    }
+  }
+
+  // 2. Fallback to strict 404-on-miss CORS provider (unavatar ?fallback=false never synthesizes letter blocks)
   if (!hasCustomPort) {
-    const publicUrls = [
-      `https://icon.horse/icon/${encodeURIComponent(host)}`,
+    const strictPublicUrls = [
       `https://unavatar.io/${encodeURIComponent(host)}?fallback=false`,
-      `https://favicon.im/${encodeURIComponent(host)}?larger=true`,
-      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`,
-      `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`,
     ];
-    for (const url of publicUrls) {
+    for (const url of strictPublicUrls) {
       try {
         const resp = await fetchWithTimeout(url, 3800, 'omit');
         if (!resp.ok) continue;
@@ -260,31 +278,11 @@ async function fetchFaviconBlobViaBrowser(targetUrl: string): Promise<Blob | nul
           return blob;
         }
       } catch {
-        // Try next public provider silently.
+        // Ignore unreachable third-party provider.
       }
     }
   }
 
-  // 2. Direct origin probe:
-  //    - Same-origin: use 'same-origin'
-  //    - Cross-origin: try 'omit' FIRST (succeeds cleanly on origins returning Access-Control-Allow-Origin: *,
-  //      which browsers forbid under credentials: 'include'), and only escalate to 'include' (for mTLS origins
-  //      with explicit ACAO + ACAC) if 'omit' is rejected. Circuit-breaks after 1 failed probe.
-  if (typeof window !== 'undefined' && origin === window.location.origin) {
-    const sameRes = await probeOriginPaths(origin, 'same-origin');
-    return sameRes.status === 'found' ? sameRes.blob : null;
-  }
-
-  const omitRes = await probeOriginPaths(origin, 'omit');
-  if (omitRes.status === 'found') {
-    return omitRes.blob;
-  }
-  if (omitRes.status === 'needs_credentials') {
-    const credRes = await probeOriginPaths(origin, 'include');
-    if (credRes.status === 'found') {
-      return credRes.blob;
-    }
-  }
   return null;
 }
 

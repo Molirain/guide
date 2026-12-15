@@ -49,6 +49,40 @@ func (h *FaviconHandler) Get(c *gin.Context) {
 	c.Data(http.StatusOK, res.ContentType, res.Data)
 }
 
+// Refresh purges any stale or poisoned disk cache for url's origin and triggers a fresh server-side fetch.
+func (h *FaviconHandler) Refresh(c *gin.Context) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, "invalid refresh payload: "+err.Error())
+		return
+	}
+	targetURL := strings.TrimSpace(req.URL)
+	if targetURL == "" {
+		fail(c, http.StatusBadRequest, "url is required")
+		return
+	}
+	res, err := h.favicon.Refresh(c.Request.Context(), targetURL)
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidFaviconURL) {
+			fail(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		ok(c, gin.H{
+			"cached": false,
+			"source": "",
+		})
+		return
+	}
+	ok(c, gin.H{
+		"cached":       true,
+		"source":       res.Source,
+		"content_type": res.ContentType,
+		"size_bytes":   len(res.Data),
+	})
+}
+
 // CheckMissing returns which bookmark URLs do not yet have a locally cached favicon on disk.
 func (h *FaviconHandler) CheckMissing(c *gin.Context) {
 	var req struct {
