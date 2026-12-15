@@ -44,6 +44,9 @@ func (s *Store) SaveConfig(ctx context.Context, cfg model.AppConfig) (model.AppC
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		appConfigKey, string(raw), now,
 	)
+	if err == nil {
+		s.bumpRevision(ctx, "config")
+	}
 	return cfg, err
 }
 
@@ -188,7 +191,11 @@ func (s *Store) ImportAll(ctx context.Context, bundle model.ExportBundle) error 
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpRevision(ctx, "all")
+	return nil
 }
 
 func normalizeConfig(cfg model.AppConfig) model.AppConfig {

@@ -650,7 +650,7 @@ func (h *Hub) Snapshot() model.TelemetryBroadcast {
 // Subscribe registers a WebSocket listener and returns a cleanup unsubscribe function.
 func (h *Hub) Subscribe() (*Subscriber, func()) {
 	sub := &Subscriber{
-		C: make(chan []byte, 4),
+		C: make(chan []byte, 8),
 	}
 	h.mu.Lock()
 	h.subscribers[sub] = struct{}{}
@@ -737,6 +737,32 @@ func (h *Hub) BroadcastNow() {
 		return
 	}
 
+	h.broadcastRaw(payload)
+}
+
+// BroadcastDataSync pushes a lightweight data-revision notification to connected browser tabs
+// so other tabs/devices silently re-sync without requiring a manual page refresh.
+func (h *Hub) BroadcastDataSync(revision int64, scope string) {
+	h.mu.RLock()
+	subCount := len(h.subscribers)
+	h.mu.RUnlock()
+	if subCount == 0 {
+		return
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"type":      "data_sync",
+		"revision":  revision,
+		"scope":     scope,
+		"timestamp": time.Now().Unix(),
+	})
+	if err != nil {
+		return
+	}
+	h.broadcastRaw(payload)
+}
+
+func (h *Hub) broadcastRaw(payload []byte) {
 	h.mu.RLock()
 	for sub := range h.subscribers {
 		select {

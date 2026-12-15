@@ -5,6 +5,7 @@ import {
   ChevronDown,
   CloudUpload,
   Download,
+  HardDrive,
   Heart,
   Image as ImageIcon,
   Lock,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { applyThemeMode, setLiveCSSVar } from '@/lib/appearance';
+import { clearAllOfflineCaches, getOfflineCacheStatus, type OfflineCacheStatus } from '@/lib/swRegister';
 import type {
   AppConfig,
   BingWallpaper,
@@ -85,10 +87,51 @@ export function SettingsDrawer() {
   const exportBackup = useAppStore((s) => s.exportBackup);
   const importBackup = useAppStore((s) => s.importBackup);
   const authStatus = useAppStore((s) => s.authStatus);
+  const dataRevision = useAppStore((s) => s.dataRevision);
+  const hydrateFromServer = useAppStore((s) => s.hydrateFromServer);
   const setAuthModalOpen = useAppStore((s) => s.setAuthModalOpen);
   const logoutAdmin = useAppStore((s) => s.logoutAdmin);
   const setTelemetryModalOpen = useAppStore((s) => s.setTelemetryModalOpen);
   const showToast = useAppStore((s) => s.showToast);
+
+  const [cacheStatus, setCacheStatus] = useState<OfflineCacheStatus | null>(null);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void getOfflineCacheStatus().then((st) => {
+      if (active) setCacheStatus(st);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  const handleForceSync = async () => {
+    setSyncingNow(true);
+    try {
+      await hydrateFromServer(true);
+      const st = await getOfflineCacheStatus();
+      setCacheStatus(st);
+      showToast('已从服务端同步最新数据', 'success');
+    } finally {
+      setSyncingNow(false);
+    }
+  };
+
+  const handleClearCachesAndReload = async () => {
+    setClearingCache(true);
+    try {
+      await clearAllOfflineCaches();
+      useAppStore.setState({ bootstrapETag: '' });
+      showToast('本地离线缓存已清空，正在重新加载…', 'info');
+      window.setTimeout(() => window.location.reload(), 250);
+    } finally {
+      setClearingCache(false);
+    }
+  };
 
   // Live 60fps local slider drafts (mutate CSS variables directly without triggering app-wide rerenders)
   const [siteTitle, setSiteTitle] = useState(config.site_title || 'FocusGuide — 个人极简起始页');
@@ -1400,6 +1443,79 @@ export function SettingsDrawer() {
                 打开面板 →
               </span>
             </button>
+
+            {/* Offline Instant-Start Cache & Live Sync Status */}
+            <div className="fg-glass-nested rounded-xl px-4 py-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: 'var(--fg-glass-base-bg)',
+                      color: cacheStatus?.active ? 'var(--fg-status-online)' : 'var(--fg-primary)',
+                    }}
+                  >
+                    <HardDrive className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium flex items-center gap-2" style={{ color: 'var(--fg-text-strong)' }}>
+                      <span>离线秒开与后台同步</span>
+                      {dataRevision > 0 && (
+                        <span
+                          className="fg-mono text-[10px] px-1.5 py-0.5 rounded"
+                          style={{
+                            backgroundColor: 'var(--fg-glass-base-bg)',
+                            color: 'var(--fg-text-muted)',
+                          }}
+                        >
+                          rev #{dataRevision}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] truncate" style={{ color: 'var(--fg-text-muted)' }}>
+                      {cacheStatus?.active
+                        ? `SW 已驻留${cacheStatus.persisted ? ' · 持久存储' : ''} · 壁纸 ${cacheStatus.mediaCount} / 图标 ${cacheStatus.faviconCount}${
+                            cacheStatus.usageBytes !== null
+                              ? ` · ${(cacheStatus.usageBytes / (1024 * 1024)).toFixed(1)} MB`
+                              : ''
+                          }`
+                        : 'SWR 本地快照已启用 · ETag 304 静默比对 + WS 实时推送'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={syncingNow}
+                  onClick={() => void handleForceSync()}
+                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--fg-glass-base-bg)',
+                    border: '1px solid var(--fg-border-subtle)',
+                    color: 'var(--fg-text-primary)',
+                  }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} style={{ color: 'var(--fg-primary)' }} />
+                  <span>{syncingNow ? '同步中…' : '立即同步'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingCache}
+                  onClick={() => void handleClearCachesAndReload()}
+                  className="px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--fg-glass-base-bg)',
+                    border: '1px solid var(--fg-border-subtle)',
+                    color: 'var(--fg-text-secondary)',
+                  }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{clearingCache ? '清理中…' : '清理缓存并刷新'}</span>
+                </button>
+              </div>
+            </div>
 
             {/* Admin Auth Status Row */}
             <div className="fg-glass-nested rounded-xl px-4 py-3 flex items-center justify-between gap-3">

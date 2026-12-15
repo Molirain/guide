@@ -832,14 +832,153 @@ func TestTelemetryHTTPAndWebSocketFlow(t *testing.T) {
 		t.Fatalf("expected latest CPU 55.0 and >=2 history samples, got %+v", snap.Nodes[0])
 	}
 
-	// 6. Embedded SPA fallback serves HTML at root and 404 JSON on unknown API paths.
+	// 6. Embedded SPA fallback serves HTML at root with ETag/304 and 404 JSON on unknown API paths.
 	rootRec := httptest.NewRecorder()
 	env.router.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rootRec.Code != http.StatusOK || !strings.Contains(rootRec.Body.String(), "FocusGuide") {
 		t.Fatalf("expected embedded placeholder HTML at /, got %d", rootRec.Code)
 	}
+	if rootETag := rootRec.Header().Get("ETag"); rootETag != "" {
+		req304 := httptest.NewRequest(http.MethodGet, "/", nil)
+		req304.Header.Set("If-None-Match", rootETag)
+		rec304 := httptest.NewRecorder()
+		env.router.ServeHTTP(rec304, req304)
+		if rec304.Code != http.StatusNotModified {
+			t.Fatalf("expected 304 Not Modified for / with matching ETag %s, got %d", rootETag, rec304.Code)
+		}
+	}
 	notFoundRec, _ := doJSON(t, env.router, http.MethodGet, "/api/v1/nonexistent", nil, nil)
 	if notFoundRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 JSON on unknown api route, got %d", notFoundRec.Code)
+	}
+}
+
+func TestBootstrapETagRevisionAndWSDataSync(t *testing.T) {
+	env := setupTestEnv(t, "")
+	env.bing.WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return httpResp(http.StatusOK, "application/json", []byte(`{"images":[{"startdate":"20261215","url":"/th?id=OHR.Test_ZH-CN_1920x1080.jpg","urlbase":"/th?id=OHR.Test_ZH-CN","title":"Test","copyright":"Test"}]}`), r), nil
+		}),
+	})
+
+	// 1. Initial GET /api/v1/bootstrap returns 200 + ETag + revision >= 1.
+	rec1, env1 := doJSON(t, env.router, http.MethodGet, "/api/v1/bootstrap", nil, nil)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("bootstrap initial failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+	etag1 := rec1.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatalf("expected non-empty ETag on /api/v1/bootstrap")
+	}
+	if cc := rec1.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("expected Cache-Control: no-cache, got %q", cc)
+	}
+	var boot1 struct {
+		Revision int64 `json:"revision"`
+	}
+	if err := json.Unmarshal(env1.Data, &boot1); err != nil || boot1.Revision < 1 {
+		t.Fatalf("unexpected bootstrap payload: rev=%d err=%v", boot1.Revision, err)
+	}
+
+	// 2. Conditional GET with matching If-None-Match must return 304 Not Modified with empty body.
+	rec304, _ := doJSON(t, env.router, http.MethodGet, "/api/v1/bootstrap", nil, map[string]string{
+		"If-None-Match": etag1,
+	})
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("expected 304 empty body for matching ETag, got status=%d len=%d", rec304.Code, rec304.Body.Len())
+	}
+
+	// 3. Connect WebSocket client, mutate a bookmark, and verify real-time data_sync push + ETag invalidation.
+	pl := newPipeListener()
+	srv := &http.Server{Handler: env.router}
+	go func() { _ = srv.Serve(pl) }()
+	defer func() {
+		_ = srv.Close()
+		_ = pl.Close()
+	}()
+	pipeHTTPClient := &http.Client{
+		Transport: &http.Transport{DialContext: pl.DialContext},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	subConn, _, err := websocket.Dial(ctx, "ws://inmem/api/v1/ws/telemetry", &websocket.DialOptions{
+		HTTPClient: pipeHTTPClient,
+	})
+	if err != nil {
+		t.Fatalf("dial telemetry ws: %v", err)
+	}
+	defer func() { _ = subConn.Close(websocket.StatusNormalClosure, "bye") }()
+
+	// Drain initial telemetry_snapshot frame.
+	if _, _, err := subConn.Read(ctx); err != nil {
+		t.Fatalf("read initial ws snapshot: %v", err)
+	}
+
+	// Trigger a bookmark mutation -> bumps revision and pushes data_sync over WS.
+	bmRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/bookmarks", map[string]any{
+		"type":  "link",
+		"title": "Sync Test",
+		"url":   "https://example.org",
+	}, nil)
+	if bmRec.Code != http.StatusCreated {
+		t.Fatalf("create bookmark failed: %d %s", bmRec.Code, bmRec.Body.String())
+	}
+
+	// Read frames until we see data_sync (skipping any periodic telemetry_snapshot).
+	var syncMsg struct {
+		Type     string `json:"type"`
+		Revision int64  `json:"revision"`
+		Scope    string `json:"scope"`
+	}
+	for i := 0; i < 4; i++ {
+		_, raw, readErr := subConn.Read(ctx)
+		if readErr != nil {
+			t.Fatalf("waiting for data_sync ws event: %v", readErr)
+		}
+		var probe struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(raw, &probe)
+		if probe.Type == "data_sync" {
+			_ = json.Unmarshal(raw, &syncMsg)
+			break
+		}
+	}
+	if syncMsg.Type != "data_sync" || syncMsg.Scope != "bookmarks" || syncMsg.Revision <= boot1.Revision {
+		t.Fatalf("unexpected data_sync ws frame: %+v (prev rev=%d)", syncMsg, boot1.Revision)
+	}
+
+	// 4. Re-requesting bootstrap with old ETag now returns 200 OK with bumped revision and new ETag.
+	rec2, env2 := doJSON(t, env.router, http.MethodGet, "/api/v1/bootstrap", nil, map[string]string{
+		"If-None-Match": etag1,
+	})
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 after mutation with stale ETag, got %d", rec2.Code)
+	}
+	etag2 := rec2.Header().Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("expected new ETag after mutation, old=%q new=%q", etag1, etag2)
+	}
+	var boot2 struct {
+		Revision int64 `json:"revision"`
+	}
+	_ = json.Unmarshal(env2.Data, &boot2)
+	if boot2.Revision != syncMsg.Revision {
+		t.Fatalf("expected bootstrap revision %d to match WS data_sync %d", boot2.Revision, syncMsg.Revision)
+	}
+
+	// 5. Verify embedded sw.js is served with no-store and Service-Worker-Allowed header.
+	swRec := httptest.NewRecorder()
+	env.router.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /sw.js, got %d", swRec.Code)
+	}
+	if !strings.Contains(swRec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected no-store Cache-Control on /sw.js, got %q", swRec.Header().Get("Cache-Control"))
+	}
+	if swRec.Header().Get("Service-Worker-Allowed") != "/" {
+		t.Fatalf("expected Service-Worker-Allowed: /, got %q", swRec.Header().Get("Service-Worker-Allowed"))
 	}
 }

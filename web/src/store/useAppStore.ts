@@ -32,10 +32,14 @@ interface AppState {
   bingWallpapers: BingWallpaper[];
   localWallpapers: Wallpaper[];
   authToken: string;
+  dataRevision: number;
+  bootstrapETag: string;
+  lastSyncedAt: number;
 
   // Ephemeral runtime state
   authStatus: AuthStatus;
   bingHasMore: boolean;
+  appUpdateAvailable: boolean;
   telemetry: TelemetryBroadcast | null;
   telemetryConnected: boolean;
   zenMode: boolean;
@@ -49,7 +53,8 @@ interface AppState {
   // Actions
   showToast: (text: string, tone?: 'info' | 'error' | 'success') => void;
   clearToast: () => void;
-  hydrateFromServer: () => Promise<void>;
+  setAppUpdateAvailable: (available: boolean) => void;
+  hydrateFromServer: (force?: boolean) => Promise<void>;
   refreshBingWallpapers: (force?: boolean, more?: boolean) => Promise<void>;
 
   // Auth
@@ -100,6 +105,7 @@ interface AppState {
 }
 
 let toastSeq = 0;
+let hydrateInFlight: Promise<void> | null = null;
 
 function mergeConfig(incoming: Partial<AppConfig> | undefined): AppConfig {
   if (!incoming) return DEFAULT_APP_CONFIG;
@@ -140,9 +146,13 @@ export const useAppStore = create<AppState>()(
         bingWallpapers: [],
         localWallpapers: [],
         authToken: '',
+        dataRevision: 0,
+        bootstrapETag: '',
+        lastSyncedAt: 0,
 
         authStatus: { auth_required: false, authenticated: true, mode: 'passwordless' },
         bingHasMore: true,
+        appUpdateAvailable: false,
         telemetry: null,
         telemetryConnected: false,
         zenMode: false,
@@ -169,47 +179,103 @@ export const useAppStore = create<AppState>()(
         },
 
         clearToast: () => set({ toast: null }),
+        setAppUpdateAvailable: (available) => set({ appUpdateAvailable: available }),
 
-        hydrateFromServer: async () => {
-          const token = get().authToken;
-          if (token) setApiToken(token);
+        hydrateFromServer: async (force = false) => {
+          if (hydrateInFlight && !force) {
+            return hydrateInFlight;
+          }
 
-          const [authRes, cfgRes, bmRes, todoRes, cdRes, bingRes, wpRes] = await Promise.allSettled([
-            api.getAuthStatus(),
-            api.getConfig(),
-            api.listBookmarks(),
-            api.listTodos(),
-            api.listCountdowns(),
-            api.listBingWallpapers(false),
-            api.listWallpapers(),
-          ]);
+          const run = async () => {
+            const token = get().authToken;
+            if (token) setApiToken(token);
 
-          if (authRes.status === 'fulfilled') {
-            set({ authStatus: authRes.value });
-          }
-          if (cfgRes.status === 'fulfilled') {
-            const merged = mergeConfig(cfgRes.value);
-            set({ config: merged });
-            applyAppearanceConfig(merged);
-          }
-          if (bmRes.status === 'fulfilled') {
-            set({ bookmarks: bmRes.value });
-          }
-          if (todoRes.status === 'fulfilled') {
-            set({ todos: todoRes.value });
-          }
-          if (cdRes.status === 'fulfilled') {
-            set({ countdowns: cdRes.value });
-          }
-          if (bingRes.status === 'fulfilled' && bingRes.value.items?.length) {
-            set({
-              bingWallpapers: bingRes.value.items,
-              bingHasMore: bingRes.value.has_more ?? true,
-            });
-          }
-          if (wpRes.status === 'fulfilled') {
-            set({ localWallpapers: wpRes.value });
-          }
+            try {
+              const etagToSend = force ? undefined : get().bootstrapETag || undefined;
+              const boot = await api.getBootstrap(etagToSend);
+              if (boot.notModified) {
+                set({
+                  bootstrapETag: boot.etag || get().bootstrapETag,
+                  lastSyncedAt: Date.now(),
+                });
+                return;
+              }
+
+              const payload = boot.data;
+              const merged = mergeConfig(payload.config);
+              applyAppearanceConfig(merged);
+
+              set((prev) => ({
+                authStatus: payload.auth_status ?? prev.authStatus,
+                config: merged,
+                bookmarks: payload.bookmarks ?? prev.bookmarks,
+                todos: payload.todos ?? prev.todos,
+                countdowns: payload.countdowns ?? prev.countdowns,
+                localWallpapers: payload.wallpapers ?? prev.localWallpapers,
+                bingWallpapers:
+                  payload.bing_wallpapers && payload.bing_wallpapers.length > 0
+                    ? payload.bing_wallpapers
+                    : prev.bingWallpapers,
+                bingHasMore:
+                  typeof payload.bing_has_more === 'boolean' ? payload.bing_has_more : prev.bingHasMore,
+                dataRevision: payload.revision ?? prev.dataRevision,
+                bootstrapETag: boot.etag,
+                lastSyncedAt: Date.now(),
+              }));
+              return;
+            } catch (err) {
+              // Fall back gracefully to legacy endpoints only if talking to an older server lacking /bootstrap.
+              if (!(err instanceof ApiError && err.status === 404)) {
+                return;
+              }
+            }
+
+            const [authRes, cfgRes, bmRes, todoRes, cdRes, bingRes, wpRes] = await Promise.allSettled([
+              api.getAuthStatus(),
+              api.getConfig(),
+              api.listBookmarks(),
+              api.listTodos(),
+              api.listCountdowns(),
+              api.listBingWallpapers(false),
+              api.listWallpapers(),
+            ]);
+
+            if (authRes.status === 'fulfilled') {
+              set({ authStatus: authRes.value });
+            }
+            if (cfgRes.status === 'fulfilled') {
+              const merged = mergeConfig(cfgRes.value);
+              set({ config: merged });
+              applyAppearanceConfig(merged);
+            }
+            if (bmRes.status === 'fulfilled') {
+              set({ bookmarks: bmRes.value });
+            }
+            if (todoRes.status === 'fulfilled') {
+              set({ todos: todoRes.value });
+            }
+            if (cdRes.status === 'fulfilled') {
+              set({ countdowns: cdRes.value });
+            }
+            if (bingRes.status === 'fulfilled' && bingRes.value.items?.length) {
+              set({
+                bingWallpapers: bingRes.value.items,
+                bingHasMore: bingRes.value.has_more ?? true,
+              });
+            }
+            if (wpRes.status === 'fulfilled') {
+              set({ localWallpapers: wpRes.value });
+            }
+            set({ lastSyncedAt: Date.now() });
+          };
+
+          const p = run().finally(() => {
+            if (hydrateInFlight === p) {
+              hydrateInFlight = null;
+            }
+          });
+          hydrateInFlight = p;
+          return p;
         },
 
         refreshBingWallpapers: async (force = false, more = false) => {
@@ -234,6 +300,7 @@ export const useAppStore = create<AppState>()(
               authToken: res.token,
               authStatus: { auth_required: true, authenticated: true, mode: 'password' },
               authModalOpen: false,
+              bootstrapETag: '',
             });
             get().showToast('已解锁管理员编辑权限', 'success');
             return true;
@@ -255,7 +322,7 @@ export const useAppStore = create<AppState>()(
             authenticated: false,
             mode: 'password' as const,
           }));
-          set({ authToken: '', authStatus: status });
+          set({ authToken: '', authStatus: status, bootstrapETag: '' });
           get().showToast('已退出管理员状态', 'info');
         },
 
@@ -569,6 +636,10 @@ export const useAppStore = create<AppState>()(
         bingWallpapers: state.bingWallpapers,
         localWallpapers: state.localWallpapers,
         authToken: state.authToken,
+        authStatus: state.authStatus,
+        dataRevision: state.dataRevision,
+        bootstrapETag: state.bootstrapETag,
+        lastSyncedAt: state.lastSyncedAt,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {

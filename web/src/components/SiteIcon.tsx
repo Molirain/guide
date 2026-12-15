@@ -51,9 +51,10 @@ function parseUrlParts(rawUrl: string): { origin: string; host: string; hasCusto
 /**
  * Multi-tier zero-white-box icon component:
  * 1. Custom uploaded / URL icon
- * 2. Backend permanent disk cache /api/v1/favicon?url=... (auto-populated by visiting browser sync!)
- * 3. Browser-side fallback icon providers (Google S2 -> Icon Horse -> DuckDuckGo)
- * 4. First-character monogram swatch (also shown seamlessly while loading so icons never appear blank/white)
+ * 2. Backend permanent disk cache /api/v1/favicon?url=... (auto-populated by visiting browser sync or backend mTLS)
+ * 3. Direct browser <img> probes to origin (preserves custom ports, sends mTLS client certs silently, ignores CORS)
+ * 4. Public fallback icon providers on standard ports (Google S2 -> Icon Horse -> DuckDuckGo)
+ * 5. First-character monogram swatch (also shown seamlessly while loading so icons never appear blank/white)
  */
 export function SiteIcon({
   title,
@@ -91,6 +92,8 @@ export function SiteIcon({
         list.push(`${origin}/favicon.ico`);
         list.push(`${origin}/favicon.svg`);
         list.push(`${origin}/favicon.png`);
+        list.push(`${origin}/logo.png`);
+        list.push(`${origin}/logo.svg`);
         list.push(`${origin}/apple-touch-icon.png`);
         list.push(`${origin}/images/favicon-32x32.png`);
       }
@@ -149,7 +152,6 @@ export function SiteIcon({
           key={currentSrc}
           src={currentSrc}
           alt={title}
-          loading="lazy"
           decoding="async"
           draggable={false}
           onLoad={(e) => {

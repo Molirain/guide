@@ -83,6 +83,9 @@ func (s *Store) CreateWallpaper(ctx context.Context, w model.Wallpaper) (model.W
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.ID, w.Filename, w.OriginalName, w.MimeType, w.SizeBytes, w.URL, w.Source, w.SourceURL, w.CreatedAt,
 	)
+	if err == nil {
+		s.bumpRevision(ctx, "wallpapers")
+	}
 	return w, err
 }
 
@@ -93,5 +96,8 @@ func (s *Store) DeleteWallpaper(ctx context.Context, id string) (model.Wallpaper
 		return existing, err
 	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM wallpapers WHERE id = ?`, id)
+	if err == nil {
+		s.bumpRevision(ctx, "wallpapers")
+	}
 	return existing, err
 }

@@ -169,6 +169,25 @@ export interface AuthStatus {
   mode: 'password' | 'passwordless';
 }
 
+export interface BootstrapPayload {
+  revision: number;
+  auth_status: AuthStatus;
+  config: AppConfig;
+  bookmarks: Bookmark[];
+  todos: Todo[];
+  countdowns: Countdown[];
+  wallpapers: Wallpaper[];
+  bing_wallpapers: BingWallpaper[];
+  bing_has_more: boolean;
+}
+
+export interface DataSyncEvent {
+  type: 'data_sync';
+  revision: number;
+  scope: string;
+  timestamp: number;
+}
+
 export interface MetricReport {
   cpu_usage: number;
   cpu_cores?: number;

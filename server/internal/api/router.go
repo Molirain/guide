@@ -31,6 +31,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	r.Use(CORSMiddleware(deps.Config.CORSOrigins))
 
 	authH := NewAuthHandler(deps.Auth)
+	bootstrapH := NewBootstrapHandler(deps.Store, deps.Auth, deps.Bing)
 	configH := NewConfigHandler(deps.Store)
 	bookmarksH := NewBookmarksHandler(deps.Store)
 	todosH := NewTodosHandler(deps.Store)
@@ -38,6 +39,12 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	wallpaperH := NewWallpaperHandler(deps.Store, deps.Bing, deps.Config.WallpapersDir(), deps.Config.MaxUploadMB)
 	faviconH := NewFaviconHandler(deps.Favicon)
 	nodesH := NewNodesHandler(deps.Store, deps.Telemetry)
+
+	if deps.Store != nil && deps.Telemetry != nil {
+		deps.Store.SetOnRevisionChange(func(rev int64, scope string) {
+			deps.Telemetry.BroadcastDataSync(rev, scope)
+		})
+	}
 
 	adminGuard := RequireAdmin(deps.Auth)
 
@@ -55,6 +62,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 				"mock_nodes": deps.Config.EnableMockNodes,
 			})
 		})
+		v1.GET("/bootstrap", bootstrapH.Get)
 		v1.GET("/auth/status", authH.Status)
 		v1.POST("/auth/login", authH.Login)
 		v1.POST("/auth/logout", authH.Logout)

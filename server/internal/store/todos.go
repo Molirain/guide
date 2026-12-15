@@ -80,6 +80,9 @@ func (s *Store) CreateTodo(ctx context.Context, t model.Todo) (model.Todo, error
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Type, t.Content, boolToInt(t.Completed), boolToInt(t.Pinned), t.SortOrder, t.CreatedAt, t.UpdatedAt,
 	)
+	if err == nil {
+		s.bumpRevision(ctx, "todos")
+	}
 	return t, err
 }
 
@@ -126,6 +129,9 @@ func (s *Store) UpdateTodo(ctx context.Context, id string, patch TodoPatch) (mod
 		`UPDATE todos SET type = ?, content = ?, completed = ?, pinned = ?, sort_order = ?, updated_at = ? WHERE id = ?`,
 		existing.Type, existing.Content, boolToInt(existing.Completed), boolToInt(existing.Pinned), existing.SortOrder, existing.UpdatedAt, id,
 	)
+	if err == nil {
+		s.bumpRevision(ctx, "todos")
+	}
 	return existing, err
 }
 
@@ -139,5 +145,6 @@ func (s *Store) DeleteTodo(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	s.bumpRevision(ctx, "todos")
 	return nil
 }

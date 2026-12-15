@@ -1,37 +1,55 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { useAppStore } from '@/store/useAppStore';
-import type { TelemetryBroadcast } from '@/types';
+import type { DataSyncEvent, TelemetryBroadcast } from '@/types';
 
 /**
- * Subscribes to /api/v1/ws/telemetry with automatic exponential-backoff reconnection
- * and immediate HTTP snapshot fallback.
+ * Maintains the persistent WebSocket channel to /api/v1/ws/telemetry:
+ * 1. Streams live server telemetry snapshots when show_telemetry is enabled.
+ * 2. Receives server-pushed `data_sync` revision events so changes from another tab/device
+ *    sync silently in real time without manual refresh.
+ * 3. Revalidates via ETag (304 if unchanged) upon reconnect after network sleep/drop.
  */
 export function useTelemetrySocket() {
   const showTelemetry = useAppStore((s) => s.config.widgets.show_telemetry);
   const setTelemetry = useAppStore((s) => s.setTelemetry);
   const setTelemetryConnected = useAppStore((s) => s.setTelemetryConnected);
+  const showTelemetryRef = useRef(showTelemetry);
+  showTelemetryRef.current = showTelemetry;
 
   useEffect(() => {
-    if (!showTelemetry) {
-      setTelemetryConnected(false);
-      return;
-    }
-
-    let disposed = false;
-    let ws: WebSocket | null = null;
-    let retryTimer: number | null = null;
-    let retryAttempt = 0;
-
-    // Paint immediately via HTTP snapshot before WS handshake finishes.
+    if (!showTelemetry) return;
+    let cancelled = false;
     api
       .getTelemetrySnapshot()
       .then((snap) => {
-        if (!disposed && snap) setTelemetry(snap);
+        if (!cancelled && snap) setTelemetry(snap);
       })
       .catch(() => {
         // Ignore if backend is starting up.
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [showTelemetry, setTelemetry]);
+
+  useEffect(() => {
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let retryTimer: number | null = null;
+    let syncDebounceTimer: number | null = null;
+    let retryAttempt = 0;
+    let hasConnectedOnce = false;
+
+    const triggerSilentSync = () => {
+      if (syncDebounceTimer !== null) window.clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = window.setTimeout(() => {
+        syncDebounceTimer = null;
+        if (!disposed) {
+          void useAppStore.getState().hydrateFromServer(false);
+        }
+      }, 240);
+    };
 
     const connect = () => {
       if (disposed) return;
@@ -49,14 +67,27 @@ export function useTelemetrySocket() {
         if (disposed) return;
         retryAttempt = 0;
         setTelemetryConnected(true);
+        if (hasConnectedOnce) {
+          // Catch up silently after disconnect/sleep (returns 304 / 0 bytes if nothing changed).
+          triggerSilentSync();
+        }
+        hasConnectedOnce = true;
       };
 
       ws.onmessage = (event) => {
         if (disposed) return;
         try {
-          const parsed = JSON.parse(String(event.data)) as TelemetryBroadcast;
-          if (parsed && parsed.type === 'telemetry_snapshot') {
-            setTelemetry(parsed);
+          const parsed = JSON.parse(String(event.data)) as TelemetryBroadcast | DataSyncEvent;
+          if (!parsed || typeof parsed !== 'object') return;
+          if (parsed.type === 'telemetry_snapshot' && 'nodes' in parsed) {
+            if (showTelemetryRef.current) {
+              setTelemetry(parsed);
+            }
+          } else if (parsed.type === 'data_sync' && 'revision' in parsed) {
+            const localRev = useAppStore.getState().dataRevision;
+            if (typeof parsed.revision === 'number' && parsed.revision > localRev) {
+              triggerSilentSync();
+            }
           }
         } catch {
           // Ignore malformed frames.
@@ -87,10 +118,11 @@ export function useTelemetrySocket() {
       disposed = true;
       setTelemetryConnected(false);
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (syncDebounceTimer !== null) window.clearTimeout(syncDebounceTimer);
       if (ws) {
         ws.onclose = null;
         ws.close();
       }
     };
-  }, [showTelemetry, setTelemetry, setTelemetryConnected]);
+  }, [setTelemetry, setTelemetryConnected]);
 }

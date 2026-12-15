@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -36,7 +38,14 @@ func (h *FaviconHandler) Get(c *gin.Context) {
 		fail(c, http.StatusNotFound, "favicon unavailable")
 		return
 	}
-	c.Header("Cache-Control", "public, max-age=604800")
+	sum := sha256.Sum256(res.Data)
+	etag := `"fav-` + hex.EncodeToString(sum[:10]) + `"`
+	c.Header("ETag", etag)
+	c.Header("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+	if matchesETag(c.GetHeader("If-None-Match"), etag) {
+		c.Status(http.StatusNotModified)
+		return
+	}
 	c.Data(http.StatusOK, res.ContentType, res.Data)
 }
 

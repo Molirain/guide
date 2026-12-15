@@ -89,7 +89,11 @@ func (s *Store) CreateCountdown(ctx context.Context, c model.Countdown) (model.C
 	); err != nil {
 		return c, err
 	}
-	return c, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return c, err
+	}
+	s.bumpRevision(ctx, "countdowns")
+	return c, nil
 }
 
 // CountdownPatch supports partial countdown updates.
@@ -145,7 +149,11 @@ func (s *Store) UpdateCountdown(ctx context.Context, id string, patch CountdownP
 	); err != nil {
 		return existing, err
 	}
-	return existing, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return existing, err
+	}
+	s.bumpRevision(ctx, "countdowns")
+	return existing, nil
 }
 
 // DeleteCountdown deletes a countdown entry by ID.
@@ -158,6 +166,7 @@ func (s *Store) DeleteCountdown(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	s.bumpRevision(ctx, "countdowns")
 	return nil
 }
 

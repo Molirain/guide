@@ -5,6 +5,57 @@ const versionMap = new Map<string, number>();
 const listeners = new Set<() => void>();
 const attemptedOrigins = new Set<string>();
 const inFlightOrigins = new Set<string>();
+let batchInFlight = false;
+
+const SESSION_COOLDOWN_KEY = 'fg_favicon_sync_cooldown_v1';
+const SESSION_COOLDOWN_MS = 15 * 60 * 1000;
+
+function readSessionCooldowns(): Record<string, number> {
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_COOLDOWN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    const now = Date.now();
+    const fresh: Record<string, number> = {};
+    for (const [k, exp] of Object.entries(parsed)) {
+      if (typeof exp === 'number' && exp > now) {
+        fresh[k] = exp;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+}
+
+function isOriginInCooldown(origin: string): boolean {
+  if (attemptedOrigins.has(origin)) return true;
+  const map = readSessionCooldowns();
+  return Boolean(map[origin] && map[origin] > Date.now());
+}
+
+function markOriginCooldown(origin: string): void {
+  attemptedOrigins.add(origin);
+  try {
+    const map = readSessionCooldowns();
+    map[origin] = Date.now() + SESSION_COOLDOWN_MS;
+    window.sessionStorage.setItem(SESSION_COOLDOWN_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota/privacy restrictions.
+  }
+}
+
+function clearOriginCooldown(origin: string): void {
+  try {
+    const map = readSessionCooldowns();
+    if (origin in map) {
+      delete map[origin];
+      window.sessionStorage.setItem(SESSION_COOLDOWN_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 export function normalizeOrigin(rawUrl: string): string {
   try {
@@ -123,6 +174,55 @@ async function validateIconBlob(blob: Blob): Promise<boolean> {
   return mime.startsWith('image/');
 }
 
+const ORIGIN_ICON_PATHS = [
+  '/favicon.ico',
+  '/favicon.svg',
+  '/favicon.png',
+  '/logo.png',
+  '/logo.svg',
+  '/apple-touch-icon.png',
+  '/images/favicon-32x32.png',
+] as const;
+
+type OriginProbeOutcome =
+  | { status: 'found'; blob: Blob }
+  | { status: 'needs_credentials' }
+  | { status: 'blocked_or_missing' };
+
+/**
+ * Probes candidate icon paths on a single origin using a specific credentials mode.
+ * Circuit-breaks immediately on CORS/network TypeError so we never spam console errors across 7 paths.
+ */
+async function probeOriginPaths(
+  origin: string,
+  credentials: RequestCredentials,
+): Promise<OriginProbeOutcome> {
+  for (const path of ORIGIN_ICON_PATHS) {
+    try {
+      const resp = await fetchWithTimeout(`${origin}${path}`, 3500, credentials);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        if (await validateIconBlob(blob)) {
+          return { status: 'found', blob };
+        }
+        // Valid CORS HTTP 200 (e.g. SPA HTML fallback) -> safe to try next icon path
+        continue;
+      }
+      if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+        // Likely mTLS / auth rejection on anonymous probe
+        return { status: 'needs_credentials' };
+      }
+      // 404 / 405 with valid CORS -> try next candidate path
+    } catch (err) {
+      // AbortError = timeout; TypeError = CORS policy block or TLS handshake failure.
+      // Stop immediately for this credentials mode instead of repeating identical errors.
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      return { status: isAbort ? 'blocked_or_missing' : 'needs_credentials' };
+    }
+  }
+  return { status: 'blocked_or_missing' };
+}
+
 /**
  * Attempts to fetch a high-res favicon via the visiting user's browser network
  * (which can reach sites blocked from the server when the visitor's browser has proxy/access).
@@ -142,39 +242,47 @@ async function fetchFaviconBlobViaBrowser(targetUrl: string): Promise<Blob | nul
   }
   if (!host) return null;
 
-  // For direct origin requests, use credentials: 'include' so browsers attach mTLS client certificates!
-  // (Chromium/Edge omits TLS client certs when credentials is 'omit'.)
-  const originSources: { url: string; credentials: RequestCredentials }[] = [
-    { url: `${origin}/favicon.ico`, credentials: 'include' },
-    { url: `${origin}/favicon.svg`, credentials: 'include' },
-    { url: `${origin}/favicon.png`, credentials: 'include' },
-    { url: `${origin}/images/favicon-32x32.png`, credentials: 'include' },
-    { url: `${origin}/apple-touch-icon.png`, credentials: 'include' },
-  ];
-
-  // Public CORS favicon providers (require credentials: 'omit' for ACAO: *; only useful on standard ports)
-  const publicSources: { url: string; credentials: RequestCredentials }[] = hasCustomPort
-    ? []
-    : [
-        { url: `https://icon.horse/icon/${encodeURIComponent(host)}`, credentials: 'omit' },
-        { url: `https://unavatar.io/${encodeURIComponent(host)}?fallback=false`, credentials: 'omit' },
-        { url: `https://favicon.im/${encodeURIComponent(host)}?larger=true`, credentials: 'omit' },
-        { url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`, credentials: 'omit' },
-        { url: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`, credentials: 'omit' },
-      ];
-
-  const sources = hasCustomPort ? originSources : [...publicSources, ...originSources];
-
-  for (const src of sources) {
-    try {
-      const resp = await fetchWithTimeout(src.url, 3800, src.credentials);
-      if (!resp.ok) continue;
-      const blob = await resp.blob();
-      if (await validateIconBlob(blob)) {
-        return blob;
+  // 1. Public CORS favicon providers (only useful on standard 80/443 public domains)
+  if (!hasCustomPort) {
+    const publicUrls = [
+      `https://icon.horse/icon/${encodeURIComponent(host)}`,
+      `https://unavatar.io/${encodeURIComponent(host)}?fallback=false`,
+      `https://favicon.im/${encodeURIComponent(host)}?larger=true`,
+      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`,
+      `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`,
+    ];
+    for (const url of publicUrls) {
+      try {
+        const resp = await fetchWithTimeout(url, 3800, 'omit');
+        if (!resp.ok) continue;
+        const blob = await resp.blob();
+        if (await validateIconBlob(blob)) {
+          return blob;
+        }
+      } catch {
+        // Try next public provider silently.
       }
-    } catch {
-      // Expected on CORS-restricted or unreachable origins; try next candidate silently.
+    }
+  }
+
+  // 2. Direct origin probe:
+  //    - Same-origin: use 'same-origin'
+  //    - Cross-origin: try 'omit' FIRST (succeeds cleanly on origins returning Access-Control-Allow-Origin: *,
+  //      which browsers forbid under credentials: 'include'), and only escalate to 'include' (for mTLS origins
+  //      with explicit ACAO + ACAC) if 'omit' is rejected. Circuit-breaks after 1 failed probe.
+  if (typeof window !== 'undefined' && origin === window.location.origin) {
+    const sameRes = await probeOriginPaths(origin, 'same-origin');
+    return sameRes.status === 'found' ? sameRes.blob : null;
+  }
+
+  const omitRes = await probeOriginPaths(origin, 'omit');
+  if (omitRes.status === 'found') {
+    return omitRes.blob;
+  }
+  if (omitRes.status === 'needs_credentials') {
+    const credRes = await probeOriginPaths(origin, 'include');
+    if (credRes.status === 'found') {
+      return credRes.blob;
     }
   }
   return null;
@@ -186,7 +294,10 @@ async function fetchFaviconBlobViaBrowser(targetUrl: string): Promise<Blob | nul
 export async function syncSingleFavicon(targetUrl: string, force = false): Promise<boolean> {
   const origin = normalizeOrigin(targetUrl);
   if (!origin) return false;
-  if (!force && (attemptedOrigins.has(origin) || inFlightOrigins.has(origin))) {
+  if (inFlightOrigins.has(origin)) {
+    return false;
+  }
+  if (!force && isOriginInCooldown(origin)) {
     return false;
   }
 
@@ -194,11 +305,16 @@ export async function syncSingleFavicon(targetUrl: string, force = false): Promi
   attemptedOrigins.add(origin);
   try {
     const blob = await fetchFaviconBlobViaBrowser(targetUrl);
-    if (!blob) return false;
+    if (!blob) {
+      markOriginCooldown(origin);
+      return false;
+    }
     await api.uploadFaviconCache(targetUrl, blob);
+    clearOriginCooldown(origin);
     bumpFaviconCacheVersion(targetUrl);
     return true;
   } catch {
+    markOriginCooldown(origin);
     return false;
   } finally {
     inFlightOrigins.delete(origin);
@@ -211,7 +327,7 @@ export async function syncSingleFavicon(targetUrl: string, force = false): Promi
  * icon using the visitor's browser network and uploads it back to the server's permanent cache.
  */
 export async function syncMissingFavicons(bookmarks: Bookmark[], canWrite: boolean): Promise<void> {
-  if (!canWrite || bookmarks.length === 0) return;
+  if (!canWrite || bookmarks.length === 0 || batchInFlight) return;
 
   const autoUrls: string[] = [];
   const seenOrigins = new Set<string>();
@@ -219,31 +335,36 @@ export async function syncMissingFavicons(bookmarks: Bookmark[], canWrite: boole
     if (b.type !== 'link') continue;
     if (b.icon_type && b.icon_type !== 'auto') continue;
     const origin = normalizeOrigin(b.url);
-    if (!origin || seenOrigins.has(origin) || attemptedOrigins.has(origin)) continue;
+    if (!origin || seenOrigins.has(origin) || isOriginInCooldown(origin)) continue;
     seenOrigins.add(origin);
     autoUrls.push(b.url);
   }
   if (autoUrls.length === 0) return;
 
-  let missingUrls: string[] = [];
+  batchInFlight = true;
   try {
-    const res = await api.checkMissingFavicons(autoUrls);
-    missingUrls = res.missing_urls || [];
-  } catch {
-    return;
-  }
-  if (missingUrls.length === 0) return;
-
-  // Run with bounded concurrency (3) so page load remains completely snappy
-  const concurrency = 3;
-  let cursor = 0;
-  const worker = async () => {
-    while (cursor < missingUrls.length) {
-      const idx = cursor++;
-      const url = missingUrls[idx];
-      if (!url) continue;
-      await syncSingleFavicon(url, false);
+    let missingUrls: string[] = [];
+    try {
+      const res = await api.checkMissingFavicons(autoUrls);
+      missingUrls = res.missing_urls || [];
+    } catch {
+      return;
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, missingUrls.length) }, () => worker()));
+    if (missingUrls.length === 0) return;
+
+    // Run with bounded concurrency (3) so page load remains completely snappy
+    const concurrency = 3;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < missingUrls.length) {
+        const idx = cursor++;
+        const url = missingUrls[idx];
+        if (!url) continue;
+        await syncSingleFavicon(url, false);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, missingUrls.length) }, () => worker()));
+  } finally {
+    batchInFlight = false;
+  }
 }

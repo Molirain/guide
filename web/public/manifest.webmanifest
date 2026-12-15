@@ -1,0 +1,18 @@
+{
+  "name": "FocusGuide",
+  "short_name": "FocusGuide",
+  "description": "现代极简个人浏览器起始页与服务器状态监控",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f141a",
+  "theme_color": "#0f141a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

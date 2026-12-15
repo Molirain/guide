@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useRef } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { WallpaperLayer } from '@/components/WallpaperLayer';
 import { TopStatusBar } from '@/components/TopStatusBar';
 import { HeroClock } from '@/components/HeroClock';
@@ -10,6 +11,7 @@ import { useTelemetrySocket } from '@/hooks/useTelemetrySocket';
 import { useGlobalHotkeys } from '@/hooks/useGlobalHotkeys';
 import { applyAppearanceConfig, attachSystemThemeListener } from '@/lib/appearance';
 import { syncMissingFavicons } from '@/lib/faviconSync';
+import { registerFocusGuideSW } from '@/lib/swRegister';
 import { useAppStore } from '@/store/useAppStore';
 
 // Code-split secondary drawers & modals so initial New Tab bundle stays ultra-light
@@ -38,6 +40,8 @@ export function App() {
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const bookmarkModalOpen = useAppStore((s) => s.bookmarkModal.open);
   const authModalOpen = useAppStore((s) => s.authModalOpen);
+  const appUpdateAvailable = useAppStore((s) => s.appUpdateAvailable);
+  const setAppUpdateAvailable = useAppStore((s) => s.setAppUpdateAvailable);
   const hydrateFromServer = useAppStore((s) => s.hydrateFromServer);
 
   // Sync CSS variables immediately from hydrated SWR snapshot & follow OS theme
@@ -47,9 +51,31 @@ export function App() {
 
   useEffect(() => {
     const detachTheme = attachSystemThemeListener();
-    void hydrateFromServer();
-    return detachTheme;
-  }, [hydrateFromServer]);
+    void hydrateFromServer(false);
+    registerFocusGuideSW(() => {
+      setAppUpdateAvailable(true);
+    });
+
+    // Silently check ETag (304 / 0 bytes when unchanged) on network recovery or returning to an idle tab.
+    const onOnline = () => {
+      void hydrateFromServer(false);
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const last = useAppStore.getState().lastSyncedAt;
+      if (Date.now() - last > 30_000) {
+        void hydrateFromServer(false);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      detachTheme();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [hydrateFromServer, setAppUpdateAvailable]);
 
   // Silently heal missing server favicon caches (e.g. sites blocked from server) using visitor's browser network
   useEffect(() => {
@@ -98,6 +124,24 @@ export function App() {
         {bookmarkModalOpen && <BookmarkWidgetModal />}
         {authModalOpen && <AuthModal />}
       </Suspense>
+      {/* Subtle reload pill when Service Worker finishes downloading a newer frontend deployment */}
+      {appUpdateAvailable && (
+        <div className="fixed bottom-5 left-5 z-50 fg-animate-modal">
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="fg-glass-pill flex items-center gap-2 px-3.5 py-2 rounded-full text-[12px] font-medium cursor-pointer transition-transform active:scale-95"
+            style={{
+              color: 'var(--fg-text-strong)',
+              borderColor: 'var(--fg-primary-border)',
+            }}
+          >
+            <RefreshCw className="w-3.5 h-3.5" style={{ color: 'var(--fg-primary)' }} />
+            <span>已同步新版本，点击刷新生效</span>
+          </button>
+        </div>
+      )}
+
       <Toast />
     </div>
   );

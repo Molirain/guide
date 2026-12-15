@@ -3,11 +3,29 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"focusguide/server/internal/store"
 )
+
+func matchesETag(headerVal, etag string) bool {
+	if headerVal == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, part := range strings.Split(headerVal, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
 
 // Envelope is the unified FocusGuide REST API JSON response structure.
 type Envelope struct {

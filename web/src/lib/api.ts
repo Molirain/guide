@@ -4,6 +4,7 @@ import type {
   BingWallpaper,
   Bookmark,
   BookmarkReorderItem,
+  BootstrapPayload,
   Countdown,
   ExportBundle,
   MetricsRange,
@@ -68,6 +69,44 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // Single-request aggregated bootstrap with ETag / 304 Not Modified negotiation
+  getBootstrap: async (
+    etag?: string,
+  ): Promise<{ notModified: true; etag: string } | { notModified: false; etag: string; data: BootstrapPayload }> => {
+    const headers = new Headers();
+    if (bearerToken) {
+      headers.set('Authorization', `Bearer ${bearerToken}`);
+    }
+    if (etag) {
+      headers.set('If-None-Match', etag);
+    }
+
+    const res = await fetch('/api/v1/bootstrap', {
+      method: 'GET',
+      headers,
+      credentials: 'include',
+      cache: 'no-cache',
+    });
+
+    const nextEtag = res.headers.get('ETag') || etag || '';
+    if (res.status === 304) {
+      return { notModified: true, etag: nextEtag };
+    }
+
+    const text = await res.text();
+    let parsed: Envelope<BootstrapPayload> | null = null;
+    try {
+      parsed = text ? (JSON.parse(text) as Envelope<BootstrapPayload>) : null;
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok || !parsed || parsed.code !== 0) {
+      throw new ApiError(res.status, parsed?.message || res.statusText || '同步失败');
+    }
+    return { notModified: false, etag: nextEtag, data: parsed.data };
+  },
+
   // Auth
   getAuthStatus: () => request<AuthStatus>('/auth/status'),
   login: (password: string) =>

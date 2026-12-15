@@ -1,0 +1,265 @@
+/* FocusGuide Service Worker — App Shell + Persistent Media/Favicon/Font Cache */
+const BUILD_ID = '__FG_BUILD_ID__';
+const PRECACHE_URLS = __FG_PRECACHE_URLS__;
+
+const SHELL_CACHE = `fg-shell-${BUILD_ID}`;
+const MEDIA_CACHE = 'fg-media-v1';
+const FAVICON_CACHE = 'fg-favicons-v1';
+const FONT_CACHE = 'fg-fonts-v1';
+
+const MAX_MEDIA_ENTRIES = 32;
+const MAX_FAVICON_ENTRIES = 260;
+const MAX_FONT_ENTRIES = 40;
+
+const KEEP_CACHES = new Set([SHELL_CACHE, MEDIA_CACHE, FAVICON_CACHE, FONT_CACHE]);
+
+async function trimCache(cacheName, maxEntries) {
+  try {
+    const cache = await caches.open(cacheName);
+    const keys = await cache.keys();
+    if (keys.length <= maxEntries) return;
+    const excess = keys.length - maxEntries;
+    for (let i = 0; i < excess; i++) {
+      await cache.delete(keys[i]);
+    }
+  } catch {
+    // Ignore storage trim errors.
+  }
+}
+
+async function notifyClients(message) {
+  try {
+    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
+    for (const client of list) {
+      client.postMessage(message);
+    }
+  } catch {
+    // Ignore broadcast failures.
+  }
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(SHELL_CACHE);
+      await Promise.allSettled(
+        PRECACHE_URLS.map(async (url) => {
+          const req = new Request(url, { cache: 'reload' });
+          const resp = await fetch(req);
+          if (resp.ok) {
+            await cache.put(url, resp);
+          }
+        }),
+      );
+      await self.skipWaiting();
+    })(),
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter((name) => name.startsWith('fg-') && !KEEP_CACHES.has(name))
+          .map((name) => caches.delete(name)),
+      );
+      await self.clients.claim();
+      await notifyClients({ type: 'FG_SW_ACTIVATED', buildId: BUILD_ID });
+    })(),
+  );
+});
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+
+  if (data.type === 'FG_SKIP_WAITING') {
+    void self.skipWaiting();
+    return;
+  }
+
+  if (data.type === 'FG_CLEAR_CACHES') {
+    event.waitUntil(
+      (async () => {
+        const names = await caches.keys();
+        await Promise.all(names.filter((n) => n.startsWith('fg-')).map((n) => caches.delete(n)));
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage({ ok: true });
+        }
+      })(),
+    );
+    return;
+  }
+
+  if (data.type === 'FG_GET_STATUS') {
+    event.waitUntil(
+      (async () => {
+        let shellCount = 0;
+        let mediaCount = 0;
+        let faviconCount = 0;
+        try {
+          shellCount = (await (await caches.open(SHELL_CACHE)).keys()).length;
+          mediaCount = (await (await caches.open(MEDIA_CACHE)).keys()).length;
+          faviconCount = (await (await caches.open(FAVICON_CACHE)).keys()).length;
+        } catch {
+          // Ignore cache inspection failures.
+        }
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage({
+            buildId: BUILD_ID,
+            shellCount,
+            mediaCount,
+            faviconCount,
+          });
+        }
+      })(),
+    );
+  }
+});
+
+function isBingWallpaperImage(url) {
+  return (
+    (url.hostname === 'www.bing.com' || url.hostname === 'cn.bing.com' || url.hostname.endsWith('.bing.com')) &&
+    url.pathname.startsWith('/th')
+  );
+}
+
+function isGoogleFontHost(url) {
+  return url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
+}
+
+async function handleNavigation(request, event) {
+  const cache = await caches.open(SHELL_CACHE);
+  const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+
+  const revalidate = (async () => {
+    try {
+      const fresh = await fetch(new Request('/index.html', { cache: 'no-cache', credentials: 'same-origin' }));
+      if (!fresh || !fresh.ok) return null;
+      const oldEtag = cached ? cached.headers.get('ETag') : null;
+      const newEtag = fresh.headers.get('ETag');
+      await cache.put('/index.html', fresh.clone());
+      if (cached && oldEtag && newEtag && oldEtag !== newEtag) {
+        await notifyClients({ type: 'FG_APP_UPDATED', buildId: BUILD_ID });
+      }
+      return fresh;
+    } catch {
+      return null;
+    }
+  })();
+
+  if (cached) {
+    event.waitUntil(revalidate);
+    return cached;
+  }
+
+  const networkResp = await revalidate;
+  if (networkResp) return networkResp;
+  return fetch(request);
+}
+
+async function handleCacheFirst(request, cacheName, maxEntries, allowOpaque) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+
+  const resp = await fetch(request);
+  if (resp && (resp.ok || (allowOpaque && resp.type === 'opaque'))) {
+    await cache.put(request, resp.clone());
+    if (maxEntries > 0) {
+      void trimCache(cacheName, maxEntries);
+    }
+  }
+  return resp;
+}
+
+async function handleStaleWhileRevalidate(request, cacheName, maxEntries, event) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request);
+
+  const networkPromise = fetch(request)
+    .then(async (resp) => {
+      if (resp && resp.ok) {
+        await cache.put(request, resp.clone());
+        if (maxEntries > 0) {
+          void trimCache(cacheName, maxEntries);
+        }
+      }
+      return resp;
+    })
+    .catch(() => null);
+
+  if (cached) {
+    event.waitUntil(networkPromise);
+    return cached;
+  }
+
+  const fresh = await networkPromise;
+  if (fresh) return fresh;
+  return fetch(request);
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  const sameOrigin = url.origin === self.location.origin;
+
+  // 1. HTML page navigation -> Instant App Shell + background ETag revalidation
+  if (sameOrigin && (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html')) {
+    event.respondWith(handleNavigation(request, event));
+    return;
+  }
+
+  // 2. Vite content-hashed immutable assets -> 0ms Cache-First
+  if (sameOrigin && url.pathname.startsWith('/assets/')) {
+    event.respondWith(handleCacheFirst(request, SHELL_CACHE, 0, false));
+    return;
+  }
+
+  // 3. Static root branding files -> Stale-While-Revalidate
+  if (sameOrigin && (url.pathname === '/favicon.svg' || url.pathname === '/manifest.webmanifest')) {
+    event.respondWith(handleStaleWhileRevalidate(request, SHELL_CACHE, 0, event));
+    return;
+  }
+
+  // 4. Uploaded / favorited local wallpapers -> Cache-First (immutable filenames)
+  if (sameOrigin && url.pathname.startsWith('/uploads/wallpapers/')) {
+    event.respondWith(handleCacheFirst(request, MEDIA_CACHE, MAX_MEDIA_ENTRIES, false));
+    return;
+  }
+
+  // 5. Cached favicons from FocusGuide backend -> Stale-While-Revalidate (only caches HTTP 200)
+  if (sameOrigin && url.pathname === '/api/v1/favicon') {
+    event.respondWith(handleStaleWhileRevalidate(request, FAVICON_CACHE, MAX_FAVICON_ENTRIES, event));
+    return;
+  }
+
+  // 6. Bing wallpaper images -> Cache-First (opaque responses supported safely)
+  if (!sameOrigin && isBingWallpaperImage(url)) {
+    event.respondWith(handleCacheFirst(request, MEDIA_CACHE, MAX_MEDIA_ENTRIES, true));
+    return;
+  }
+
+  // 7. Google Fonts -> Cache-First for binary woff2, SWR for stylesheet CSS
+  if (!sameOrigin && isGoogleFontHost(url)) {
+    if (url.hostname === 'fonts.gstatic.com') {
+      event.respondWith(handleCacheFirst(request, FONT_CACHE, MAX_FONT_ENTRIES, true));
+    } else {
+      event.respondWith(handleStaleWhileRevalidate(request, FONT_CACHE, MAX_FONT_ENTRIES, event));
+    }
+    return;
+  }
+
+  // All other API endpoints (/api/v1/*), WebSockets, and external mTLS hosts pass through untouched.
+});

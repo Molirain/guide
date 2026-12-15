@@ -116,6 +116,9 @@ func (s *Store) CreateBookmark(ctx context.Context, b model.Bookmark) (model.Boo
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ID, b.ParentID, b.Type, b.Title, b.URL, b.IconType, b.IconValue, b.SortOrder, b.CreatedAt, b.UpdatedAt,
 	)
+	if err == nil {
+		s.bumpRevision(ctx, "bookmarks")
+	}
 	return b, err
 }
 
@@ -170,6 +173,9 @@ func (s *Store) UpdateBookmark(ctx context.Context, id string, patch model.Bookm
 		 WHERE id = ?`,
 		existing.ParentID, existing.Type, existing.Title, existing.URL, existing.IconType, existing.IconValue, existing.SortOrder, existing.UpdatedAt, id,
 	)
+	if err == nil {
+		s.bumpRevision(ctx, "bookmarks")
+	}
 	return existing, err
 }
 
@@ -195,7 +201,11 @@ func (s *Store) DeleteBookmark(ctx context.Context, id string, deleteChildren bo
 	if n == 0 {
 		return ErrNotFound
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpRevision(ctx, "bookmarks")
+	return nil
 }
 
 // ReorderBookmarks updates sort_order and parent_id for multiple bookmarks atomically.
@@ -266,5 +276,9 @@ func (s *Store) ReorderBookmarks(ctx context.Context, items []model.BookmarkReor
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpRevision(ctx, "bookmarks")
+	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -25,7 +26,10 @@ var (
 
 // Store wraps SQLite persistence for FocusGuide.
 type Store struct {
-	db *sql.DB
+	db         *sql.DB
+	revMu      sync.RWMutex
+	rev        int64
+	onRevision func(rev int64, scope string)
 }
 
 // Open initializes the SQLite database at dbPath, runs idempotent migrations, and seeds initial defaults.
@@ -64,6 +68,10 @@ func Open(dbPath string) (*Store, error) {
 	if err := s.seedDefaults(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("seed defaults: %w", err)
+	}
+	if err := s.loadRevision(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("load data revision: %w", err)
 	}
 	return s, nil
 }
