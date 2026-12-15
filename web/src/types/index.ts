@@ -72,6 +72,7 @@ export interface AppConfig {
   search: SearchConfig;
   weather: WeatherConfig;
   widgets: WidgetsConfig;
+  favicon_allow_hosts: string[];
 }
 
 export interface Bookmark {
@@ -80,7 +81,7 @@ export interface Bookmark {
   type: 'link' | 'folder';
   title: string;
   url: string;
-  icon_type: 'auto' | 'url' | 'upload' | 'lucide' | 'text';
+  icon_type: 'auto' | 'direct' | 'url' | 'upload' | 'lucide' | 'text';
   icon_value: string;
   sort_order: number;
   created_at: number;
@@ -166,6 +167,7 @@ export interface ExportBundle {
 export interface AuthStatus {
   auth_required: boolean;
   authenticated: boolean;
+  private_mode?: boolean;
   mode: 'password' | 'passwordless';
 }
 
@@ -366,4 +368,5 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     show_telemetry: true,
     show_countdown: true,
   },
+  favicon_allow_hosts: [],
 };

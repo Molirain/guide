@@ -122,6 +122,7 @@ function mergeConfig(incoming: Partial<AppConfig> | undefined): AppConfig {
     },
     weather: { ...DEFAULT_APP_CONFIG.weather, ...(incoming.weather || {}) },
     widgets: { ...DEFAULT_APP_CONFIG.widgets, ...(incoming.widgets || {}) },
+    favicon_allow_hosts: Array.isArray(incoming.favicon_allow_hosts) ? incoming.favicon_allow_hosts : [],
   };
 }
 
@@ -205,8 +206,12 @@ export const useAppStore = create<AppState>()(
               const merged = mergeConfig(payload.config);
               applyAppearanceConfig(merged);
 
+              const nextAuth = payload.auth_status;
+              const lockedPrivate = Boolean(nextAuth?.private_mode && !nextAuth?.authenticated);
+
               set((prev) => ({
-                authStatus: payload.auth_status ?? prev.authStatus,
+                authStatus: nextAuth ?? prev.authStatus,
+                authModalOpen: lockedPrivate ? true : prev.authModalOpen,
                 config: merged,
                 bookmarks: payload.bookmarks ?? prev.bookmarks,
                 todos: payload.todos ?? prev.todos,
@@ -215,11 +220,13 @@ export const useAppStore = create<AppState>()(
                 bingWallpapers:
                   payload.bing_wallpapers && payload.bing_wallpapers.length > 0
                     ? payload.bing_wallpapers
-                    : prev.bingWallpapers,
+                    : lockedPrivate
+                      ? []
+                      : prev.bingWallpapers,
                 bingHasMore:
                   typeof payload.bing_has_more === 'boolean' ? payload.bing_has_more : prev.bingHasMore,
                 dataRevision: payload.revision ?? prev.dataRevision,
-                bootstrapETag: boot.etag,
+                bootstrapETag: lockedPrivate ? '' : boot.etag,
                 lastSyncedAt: Date.now(),
               }));
               return;
@@ -296,13 +303,19 @@ export const useAppStore = create<AppState>()(
           try {
             const res = await api.login(password);
             setApiToken(res.token);
-            set({
+            set((prev) => ({
               authToken: res.token,
-              authStatus: { auth_required: true, authenticated: true, mode: 'password' },
+              authStatus: {
+                auth_required: true,
+                authenticated: true,
+                private_mode: prev.authStatus.private_mode,
+                mode: 'password',
+              },
               authModalOpen: false,
               bootstrapETag: '',
-            });
+            }));
             get().showToast('已解锁管理员编辑权限', 'success');
+            void get().hydrateFromServer(true);
             return true;
           } catch (err) {
             handleMutationError(err, '密码验证失败');

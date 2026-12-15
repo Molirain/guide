@@ -1,6 +1,9 @@
 package webembed
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,11 +17,12 @@ func TestRegisterStaticFSCacheHeadersAndETag(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 
+	largeJS := strings.Repeat("export function focusGuideBundle() { return 'FocusGuide'; }\n", 20)
 	mockFS := fstest.MapFS{
-		"index.html":           {Data: []byte("<!doctype html><title>FocusGuide</title>")},
+		"index.html":           {Data: []byte("<!doctype html><title>FocusGuide</title>" + strings.Repeat(" ", 300))},
 		"sw.js":                {Data: []byte("const BUILD_ID = 'test';")},
 		"manifest.webmanifest": {Data: []byte(`{"name":"FocusGuide"}`)},
-		"assets/app-12345.js":  {Data: []byte("console.log('ok');")},
+		"assets/app-12345.js":  {Data: []byte(largeJS)},
 	}
 	RegisterStaticFS(r, mockFS)
 
@@ -35,11 +39,11 @@ func TestRegisterStaticFSCacheHeadersAndETag(t *testing.T) {
 		t.Fatalf("expected Service-Worker-Allowed: /, got %q", swRec.Header().Get("Service-Worker-Allowed"))
 	}
 
-	// 2. /assets/* must be 1-year immutable + ETag / 304
+	// 2. /assets/* must be 1-year immutable + ETag / 304 + pre-compressed Gzip
 	assetRec := httptest.NewRecorder()
 	r.ServeHTTP(assetRec, httptest.NewRequest(http.MethodGet, "/assets/app-12345.js", nil))
-	if assetRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for asset, got %d", assetRec.Code)
+	if assetRec.Code != http.StatusOK || assetRec.Body.String() != largeJS {
+		t.Fatalf("expected 200 raw asset, got %d", assetRec.Code)
 	}
 	if !strings.Contains(assetRec.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("expected immutable Cache-Control on /assets/*, got %q", assetRec.Header().Get("Cache-Control"))
@@ -48,6 +52,28 @@ func TestRegisterStaticFSCacheHeadersAndETag(t *testing.T) {
 	if assetETag == "" {
 		t.Fatalf("expected ETag on /assets/*")
 	}
+
+	// Request with Accept-Encoding: gzip receives pre-compressed gzip bytes smaller than raw JS.
+	gzReq := httptest.NewRequest(http.MethodGet, "/assets/app-12345.js", nil)
+	gzReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	gzRec := httptest.NewRecorder()
+	r.ServeHTTP(gzRec, gzReq)
+	if gzRec.Code != http.StatusOK || gzRec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip-encoded static asset, got status=%d encoding=%q", gzRec.Code, gzRec.Header().Get("Content-Encoding"))
+	}
+	if gzRec.Body.Len() >= len(largeJS) {
+		t.Fatalf("expected gzipped asset (%d) to be smaller than raw (%d)", gzRec.Body.Len(), len(largeJS))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gzRec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("open gzip reader: %v", err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(decoded) != largeJS {
+		t.Fatalf("gzip decoded payload mismatch: err=%v len=%d", err, len(decoded))
+	}
+
 	asset304Req := httptest.NewRequest(http.MethodGet, "/assets/app-12345.js", nil)
 	asset304Req.Header.Set("If-None-Match", assetETag)
 	asset304Rec := httptest.NewRecorder()

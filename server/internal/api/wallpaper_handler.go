@@ -259,6 +259,8 @@ func (h *WallpaperHandler) ServeFile(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.File(fullPath)
 }
 

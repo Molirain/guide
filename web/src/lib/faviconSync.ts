@@ -9,6 +9,73 @@ let batchInFlight = false;
 
 const SESSION_COOLDOWN_KEY = 'fg_favicon_sync_cooldown_v1';
 const SESSION_COOLDOWN_MS = 15 * 60 * 1000;
+const DIRECT_ORIGIN_KEY = 'fg_direct_icon_origins_v1';
+const DIRECT_ORIGIN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Weekly recheck against server cache
+
+function readDirectOrigins(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(DIRECT_ORIGIN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    const now = Date.now();
+    const fresh: Record<string, number> = {};
+    for (const [k, exp] of Object.entries(parsed)) {
+      if (typeof exp === 'number' && exp > now) {
+        fresh[k] = exp;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Returns true if this origin recently returned 404 from /api/v1/favicon (e.g. mTLS / intranet host)
+ * so <SiteIcon /> can jump directly to browser-side mTLS <img> loading with zero latency on F5.
+ */
+export function isOriginDirect(rawUrl: string): boolean {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin) return false;
+  const map = readDirectOrigins();
+  return Boolean(map[origin] && map[origin] > Date.now());
+}
+
+export function markOriginDirect(rawUrl: string): void {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin) return;
+  try {
+    const map = readDirectOrigins();
+    map[origin] = Date.now() + DIRECT_ORIGIN_TTL_MS;
+    window.localStorage.setItem(DIRECT_ORIGIN_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function clearOriginDirect(rawUrl: string): void {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin) return;
+  try {
+    const map = readDirectOrigins();
+    if (origin in map) {
+      delete map[origin];
+      window.localStorage.setItem(DIRECT_ORIGIN_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function clearAllOriginDirectHints(): void {
+  try {
+    window.localStorage.removeItem(DIRECT_ORIGIN_KEY);
+    window.sessionStorage.removeItem(SESSION_COOLDOWN_KEY);
+    attemptedOrigins.clear();
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function readSessionCooldowns(): Record<string, number> {
   try {
@@ -309,6 +376,7 @@ export async function syncSingleFavicon(targetUrl: string, force = false): Promi
     }
     await api.uploadFaviconCache(targetUrl, blob);
     clearOriginCooldown(origin);
+    clearOriginDirect(targetUrl);
     bumpFaviconCacheVersion(targetUrl);
     return true;
   } catch {

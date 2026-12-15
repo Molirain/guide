@@ -10,11 +10,15 @@ import (
 )
 
 type ConfigHandler struct {
-	store *store.Store
+	store         *store.Store
+	onConfigSaved func(model.AppConfig)
 }
 
-func NewConfigHandler(st *store.Store) *ConfigHandler {
-	return &ConfigHandler{store: st}
+func NewConfigHandler(st *store.Store, onConfigSaved func(model.AppConfig)) *ConfigHandler {
+	return &ConfigHandler{
+		store:         st,
+		onConfigSaved: onConfigSaved,
+	}
 }
 
 func (h *ConfigHandler) GetConfig(c *gin.Context) {
@@ -36,6 +40,9 @@ func (h *ConfigHandler) UpdateConfig(c *gin.Context) {
 	if err != nil {
 		handleStoreErr(c, err)
 		return
+	}
+	if h.onConfigSaved != nil {
+		h.onConfigSaved(saved)
 	}
 	ok(c, saved)
 }
@@ -66,6 +73,9 @@ func (h *ConfigHandler) Import(c *gin.Context) {
 	if err != nil {
 		handleStoreErr(c, err)
 		return
+	}
+	if h.onConfigSaved != nil {
+		h.onConfigSaved(exported.Config)
 	}
 	ok(c, exported)
 }

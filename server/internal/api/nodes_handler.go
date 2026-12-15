@@ -17,14 +17,16 @@ import (
 )
 
 type NodesHandler struct {
-	store *store.Store
-	hub   *telemetry.Hub
+	store          *store.Store
+	hub            *telemetry.Hub
+	allowedOrigins []string
 }
 
-func NewNodesHandler(st *store.Store, hub *telemetry.Hub) *NodesHandler {
+func NewNodesHandler(st *store.Store, hub *telemetry.Hub, allowedOrigins []string) *NodesHandler {
 	return &NodesHandler{
-		store: st,
-		hub:   hub,
+		store:          st,
+		hub:            hub,
+		allowedOrigins: allowedOrigins,
 	}
 }
 
@@ -182,6 +184,7 @@ func (h *NodesHandler) AgentReport(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024)
 	var report model.MetricReport
 	if err := c.ShouldBindJSON(&report); err != nil {
 		fail(c, http.StatusBadRequest, "invalid telemetry payload: "+err.Error())
@@ -222,7 +225,8 @@ func (h *NodesHandler) AgentWS(c *gin.Context) {
 			_ = conn.Close(websocket.StatusNormalClosure, "closed")
 			return
 		}
-		var report model.MetricReport
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024)
+	var report model.MetricReport
 		if err := json.Unmarshal(data, &report); err != nil {
 			continue
 		}
@@ -232,8 +236,12 @@ func (h *NodesHandler) AgentWS(c *gin.Context) {
 
 // TelemetryWS streams fleet-wide telemetry snapshots to connected browser clients every 2 seconds.
 func (h *NodesHandler) TelemetryWS(c *gin.Context) {
+	if !isAllowedWSOrigin(c.Request, h.allowedOrigins) {
+		fail(c, http.StatusForbidden, "origin not allowed")
+		return
+	}
 	conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, // Origin explicitly verified above via isAllowedWSOrigin
 	})
 	if err != nil {
 		return

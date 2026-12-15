@@ -13,14 +13,17 @@ type Config struct {
 	Port                   string
 	DataDir                string
 	AdminPassword          string
+	PrivateMode            bool
 	AuthSecret             string
 	CORSOrigins            []string
+	TrustedProxies         []string
 	EnableMockNodes        bool
 	MaxUploadMB            int64
 	TelemetryRetentionDays int
 	FaviconClientCert      string
 	FaviconClientKey       string
 	FaviconCACert          string
+	FaviconAllowHosts      []string
 	GinMode                string
 }
 
@@ -30,6 +33,7 @@ func Load() *Config {
 	port := getEnv("PORT", "8080")
 	dataDir := resolveDataDir(os.Getenv("DATA_DIR"))
 	adminPassword := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD"))
+	privateMode := parseBool(os.Getenv("PRIVATE_MODE"))
 	authSecret := strings.TrimSpace(os.Getenv("AUTH_SECRET"))
 	enableMock := parseBool(os.Getenv("ENABLE_MOCK_NODES"))
 	ginMode := getEnv("GIN_MODE", "debug")
@@ -51,33 +55,30 @@ func Load() *Config {
 	faviconClientCert := strings.TrimSpace(os.Getenv("FAVICON_CLIENT_CERT"))
 	faviconClientKey := strings.TrimSpace(os.Getenv("FAVICON_CLIENT_KEY"))
 	faviconCACert := strings.TrimSpace(os.Getenv("FAVICON_CA_CERT"))
+	faviconAllowHosts := parseCSV(os.Getenv("FAVICON_ALLOW_HOSTS"))
+	trustedProxies := parseCSV(os.Getenv("TRUSTED_PROXIES"))
 
-	corsRaw := strings.TrimSpace(os.Getenv("CORS_ORIGINS"))
-	var corsOrigins []string
-	if corsRaw == "" {
+	corsOrigins := parseCSV(os.Getenv("CORS_ORIGINS"))
+	if len(corsOrigins) == 0 {
 		corsOrigins = []string{"*"}
-	} else {
-		for _, item := range strings.Split(corsRaw, ",") {
-			trimmed := strings.TrimSpace(item)
-			if trimmed != "" {
-				corsOrigins = append(corsOrigins, trimmed)
-			}
-		}
 	}
 
 	return &Config{
-		Host:            host,
-		Port:            port,
-		DataDir:         dataDir,
-		AdminPassword:   adminPassword,
-		AuthSecret:      authSecret,
-		CORSOrigins:     corsOrigins,
+		Host:                   host,
+		Port:                   port,
+		DataDir:                dataDir,
+		AdminPassword:          adminPassword,
+		PrivateMode:            privateMode,
+		AuthSecret:             authSecret,
+		CORSOrigins:            corsOrigins,
+		TrustedProxies:         trustedProxies,
 		EnableMockNodes:        enableMock,
 		MaxUploadMB:            maxUploadMB,
 		TelemetryRetentionDays: retentionDays,
 		FaviconClientCert:      faviconClientCert,
 		FaviconClientKey:       faviconClientKey,
 		FaviconCACert:          faviconCACert,
+		FaviconAllowHosts:      faviconAllowHosts,
 		GinMode:                ginMode,
 	}
 }
@@ -129,4 +130,19 @@ func parseBool(v string) bool {
 	default:
 		return false
 	}
+}
+
+func parseCSV(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		trimmed := strings.TrimSpace(item)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }

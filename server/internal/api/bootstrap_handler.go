@@ -14,16 +14,18 @@ import (
 
 // BootstrapHandler serves a single aggregated startup payload with ETag / 304 Not Modified support.
 type BootstrapHandler struct {
-	store   *store.Store
-	authMgr *auth.Manager
-	bing    *service.BingService
+	store       *store.Store
+	authMgr     *auth.Manager
+	bing        *service.BingService
+	privateMode bool
 }
 
-func NewBootstrapHandler(st *store.Store, authMgr *auth.Manager, bing *service.BingService) *BootstrapHandler {
+func NewBootstrapHandler(st *store.Store, authMgr *auth.Manager, bing *service.BingService, privateMode bool) *BootstrapHandler {
 	return &BootstrapHandler{
-		store:   st,
-		authMgr: authMgr,
-		bing:    bing,
+		store:       st,
+		authMgr:     authMgr,
+		bing:        bing,
+		privateMode: privateMode,
 	}
 }
 
@@ -34,6 +36,30 @@ func (h *BootstrapHandler) Get(c *gin.Context) {
 	authRequired := h.authMgr.Required()
 	authenticated := !authRequired || h.authMgr.Verify(token)
 	authMode := h.authMgr.Mode()
+	privateActive := h.privateMode && authRequired
+
+	// In PRIVATE_MODE, never expose private bookmarks, todos, countdowns, or configs before login.
+	if privateActive && !authenticated {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Vary", "Authorization, Cookie")
+		ok(c, gin.H{
+			"revision": 0,
+			"auth_status": gin.H{
+				"auth_required": true,
+				"authenticated": false,
+				"private_mode":  true,
+				"mode":          authMode,
+			},
+			"config":          model.DefaultAppConfig(),
+			"bookmarks":       []model.Bookmark{},
+			"todos":           []model.Todo{},
+			"countdowns":      []model.Countdown{},
+			"wallpapers":      []model.Wallpaper{},
+			"bing_wallpapers": []model.BingWallpaper{},
+			"bing_has_more":   false,
+		})
+		return
+	}
 
 	rev := h.store.CurrentRevision()
 
@@ -53,7 +79,11 @@ func (h *BootstrapHandler) Get(c *gin.Context) {
 	if authenticated {
 		authFlag = 1
 	}
-	etag := fmt.Sprintf(`W/"fg-r%d-a%d-%s-b%s-%d"`, rev, authFlag, authMode, bingHead, len(bingItems))
+	privFlag := 0
+	if privateActive {
+		privFlag = 1
+	}
+	etag := fmt.Sprintf(`W/"fg-r%d-a%d-p%d-%s-b%s-%d"`, rev, authFlag, privFlag, authMode, bingHead, len(bingItems))
 
 	c.Header("ETag", etag)
 	c.Header("Cache-Control", "no-cache")
@@ -95,6 +125,7 @@ func (h *BootstrapHandler) Get(c *gin.Context) {
 		"auth_status": gin.H{
 			"auth_required": authRequired,
 			"authenticated": authenticated,
+			"private_mode":  privateActive,
 			"mode":          authMode,
 		},
 		"config":          cfg,

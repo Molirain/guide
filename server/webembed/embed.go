@@ -1,12 +1,17 @@
 package webembed
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -15,14 +20,21 @@ import (
 //go:embed all:dist
 var embeddedFS embed.FS
 
+type cachedAsset struct {
+	raw         []byte
+	gzipped     []byte
+	etag        string
+	contentType string
+}
+
 // DistFS returns the embedded frontend dist filesystem rooted at dist/.
 func DistFS() (fs.FS, error) {
 	return fs.Sub(embeddedFS, "dist")
 }
 
 // RegisterStaticHandler serves embedded frontend static assets with optimal HTTP caching
-// (immutable for Vite hashed /assets/*, no-cache+ETag for index.html, no-store for sw.js)
-// and falls back to index.html for client-side SPA routes.
+// (immutable for Vite hashed /assets/*, no-cache+ETag for index.html, no-store for sw.js),
+// startup pre-compressed Gzip payloads, and SPA fallback to index.html.
 func RegisterStaticHandler(r *gin.Engine) {
 	distFS, err := DistFS()
 	if err != nil {
@@ -31,10 +43,9 @@ func RegisterStaticHandler(r *gin.Engine) {
 	RegisterStaticFS(r, distFS)
 }
 
-// RegisterStaticFS registers the SPA and static asset routes against an arbitrary fs.FS.
+// RegisterStaticFS registers the SPA and pre-compressed static asset routes against an arbitrary fs.FS.
 func RegisterStaticFS(r *gin.Engine, distFS fs.FS) {
-	etags := buildETagIndex(distFS)
-	fileServer := http.FileServer(http.FS(distFS))
+	assets := buildAssetCache(distFS)
 
 	r.NoRoute(func(c *gin.Context) {
 		reqPath := c.Request.URL.Path
@@ -49,22 +60,13 @@ func RegisterStaticFS(r *gin.Engine, distFS fs.FS) {
 
 		cleanPath := strings.TrimPrefix(path.Clean(reqPath), "/")
 		if cleanPath == "" || cleanPath == "." || cleanPath == "index.html" {
-			serveIndex(c, distFS, etags["index.html"])
+			serveIndexAsset(c, assets)
 			return
 		}
 
-		if f, err := distFS.Open(cleanPath); err == nil {
-			info, statErr := f.Stat()
-			_ = f.Close()
-			if statErr == nil && !info.IsDir() {
-				applyStaticHeaders(c, cleanPath, etags[cleanPath])
-				if etag := etags[cleanPath]; etag != "" && matchesIfNoneMatch(c.GetHeader("If-None-Match"), etag) {
-					c.Status(http.StatusNotModified)
-					return
-				}
-				fileServer.ServeHTTP(c.Writer, c.Request)
-				return
-			}
+		if asset, ok := assets[cleanPath]; ok {
+			serveCachedAsset(c, cleanPath, asset)
+			return
 		}
 
 		// Never fall back to HTML for missing JS/CSS/SW/manifest/asset files.
@@ -74,8 +76,44 @@ func RegisterStaticFS(r *gin.Engine, distFS fs.FS) {
 		}
 
 		// SPA fallback to index.html
-		serveIndex(c, distFS, etags["index.html"])
+		serveIndexAsset(c, assets)
 	})
+}
+
+func serveIndexAsset(c *gin.Context, assets map[string]cachedAsset) {
+	asset, ok := assets["index.html"]
+	if !ok {
+		c.String(http.StatusNotFound, "FocusGuide frontend bundle not found")
+		return
+	}
+	c.Header("Cache-Control", "no-cache")
+	writeAssetBytes(c, asset)
+}
+
+func serveCachedAsset(c *gin.Context, cleanPath string, asset cachedAsset) {
+	applyStaticHeaders(c, cleanPath)
+	writeAssetBytes(c, asset)
+}
+
+func writeAssetBytes(c *gin.Context, asset cachedAsset) {
+	c.Header("Vary", "Accept-Encoding")
+	if asset.etag != "" {
+		c.Header("ETag", asset.etag)
+		if matchesIfNoneMatch(c.GetHeader("If-None-Match"), asset.etag) {
+			c.Status(http.StatusNotModified)
+			return
+		}
+	}
+
+	if len(asset.gzipped) > 0 && acceptsGzip(c.GetHeader("Accept-Encoding")) {
+		c.Header("Content-Encoding", "gzip")
+		c.Header("Content-Length", strconv.Itoa(len(asset.gzipped)))
+		c.Data(http.StatusOK, asset.contentType, asset.gzipped)
+		return
+	}
+
+	c.Header("Content-Length", strconv.Itoa(len(asset.raw)))
+	c.Data(http.StatusOK, asset.contentType, asset.raw)
 }
 
 func isDirectAssetPath(cleanPath string) bool {
@@ -90,27 +128,7 @@ func isDirectAssetPath(cleanPath string) bool {
 	}
 }
 
-func serveIndex(c *gin.Context, distFS fs.FS, etag string) {
-	data, err := fs.ReadFile(distFS, "index.html")
-	if err != nil {
-		c.String(http.StatusNotFound, "FocusGuide frontend bundle not found")
-		return
-	}
-	c.Header("Cache-Control", "no-cache")
-	if etag != "" {
-		c.Header("ETag", etag)
-		if matchesIfNoneMatch(c.GetHeader("If-None-Match"), etag) {
-			c.Status(http.StatusNotModified)
-			return
-		}
-	}
-	c.Data(http.StatusOK, "text/html; charset=utf-8", data)
-}
-
-func applyStaticHeaders(c *gin.Context, cleanPath, etag string) {
-	if etag != "" {
-		c.Header("ETag", etag)
-	}
+func applyStaticHeaders(c *gin.Context, cleanPath string) {
 	switch {
 	case cleanPath == "sw.js":
 		// Service Worker script must always be revalidated so new deployments take effect cleanly.
@@ -120,7 +138,6 @@ func applyStaticHeaders(c *gin.Context, cleanPath, etag string) {
 		// Vite emits content-hashed filenames under assets/ -> safe to cache immutably for 1 year.
 		c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	case cleanPath == "manifest.webmanifest":
-		c.Header("Content-Type", "application/manifest+json; charset=utf-8")
 		c.Header("Cache-Control", "public, max-age=86400")
 	case cleanPath == "favicon.svg":
 		c.Header("Cache-Control", "public, max-age=86400")
@@ -129,8 +146,8 @@ func applyStaticHeaders(c *gin.Context, cleanPath, etag string) {
 	}
 }
 
-func buildETagIndex(distFS fs.FS) map[string]string {
-	index := make(map[string]string)
+func buildAssetCache(distFS fs.FS) map[string]cachedAsset {
+	index := make(map[string]cachedAsset)
 	_ = fs.WalkDir(distFS, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d == nil || d.IsDir() {
 			return nil
@@ -140,10 +157,99 @@ func buildETagIndex(distFS fs.FS) map[string]string {
 			return nil
 		}
 		sum := sha256.Sum256(data)
-		index[p] = `"` + hex.EncodeToString(sum[:12]) + `"`
+		etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+		ct := detectAssetContentType(p, data)
+
+		var gz []byte
+		if isCompressibleAsset(p) && len(data) >= 256 {
+			if compressed, ok := precompressGzip(data); ok && len(compressed) < len(data) {
+				gz = compressed
+			}
+		}
+
+		index[p] = cachedAsset{
+			raw:         data,
+			gzipped:     gz,
+			etag:        etag,
+			contentType: ct,
+		}
 		return nil
 	})
 	return index
+}
+
+func precompressGzip(data []byte) ([]byte, bool) {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil, false
+	}
+	if _, err := zw.Write(data); err != nil {
+		_ = zw.Close()
+		return nil, false
+	}
+	if err := zw.Close(); err != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+func isCompressibleAsset(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".html", ".js", ".mjs", ".css", ".svg", ".json", ".webmanifest", ".txt", ".xml", ".map":
+		return true
+	default:
+		return false
+	}
+}
+
+func detectAssetContentType(p string, data []byte) string {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".webmanifest":
+		return "application/manifest+json; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".ico":
+		return "image/x-icon"
+	}
+	if byExt := mime.TypeByExtension(filepath.Ext(p)); byExt != "" {
+		return byExt
+	}
+	return http.DetectContentType(data)
+}
+
+func acceptsGzip(headerVal string) bool {
+	if headerVal == "" {
+		return false
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		enc := strings.TrimSpace(part)
+		if enc == "" {
+			continue
+		}
+		semi := strings.IndexByte(enc, ';')
+		name := enc
+		qVal := ""
+		if semi >= 0 {
+			name = strings.TrimSpace(enc[:semi])
+			qVal = strings.TrimSpace(enc[semi+1:])
+		}
+		if strings.EqualFold(name, "gzip") {
+			if strings.Contains(qVal, "q=0") && !strings.Contains(qVal, "q=0.") {
+				return false
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func matchesIfNoneMatch(headerVal, etag string) bool {

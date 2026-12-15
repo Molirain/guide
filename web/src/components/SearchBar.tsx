@@ -9,6 +9,7 @@ import {
 import { Bookmark as BookmarkIcon, CornerDownLeft, Folder, Globe, Search, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { fetchSearchSuggestions } from '@/lib/jsonp';
+import { safeOpenUrl } from '@/lib/urlSafety';
 import type { Bookmark, SearchBang } from '@/types';
 
 interface SearchBarProps {
@@ -205,11 +206,7 @@ export function SearchBar({ inputRef }: SearchBarProps) {
     setSuggestions([]);
     setSelectedIdx(-1);
 
-    if (newTab) {
-      window.open(dest, '_blank', 'noopener,noreferrer');
-    } else {
-      window.location.href = dest;
-    }
+    safeOpenUrl(dest, newTab);
   };
 
   const openBookmarkEntry = (bm: Bookmark, newTab = true) => {
@@ -220,11 +217,7 @@ export function SearchBar({ inputRef }: SearchBarProps) {
       setOpenFolderId(bm.id);
       return;
     }
-    if (newTab) {
-      window.open(bm.url, '_blank', 'noopener,noreferrer');
-    } else {
-      window.location.href = bm.url;
-    }
+    safeOpenUrl(bm.url, newTab);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {

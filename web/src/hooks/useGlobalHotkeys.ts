@@ -1,5 +1,6 @@
 import { type RefObject, useEffect } from 'react';
 import { useAppStore } from '@/store/useAppStore';
+import { safeOpenUrl } from '@/lib/urlSafety';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -75,7 +76,7 @@ export function useGlobalHotkeys(searchInputRef: RefObject<HTMLInputElement | nu
         if (item.type === 'folder') {
           store.setOpenFolderId(item.id);
         } else if (item.url) {
-          window.open(item.url, '_blank', 'noopener,noreferrer');
+          safeOpenUrl(item.url, true);
         }
       }
     };

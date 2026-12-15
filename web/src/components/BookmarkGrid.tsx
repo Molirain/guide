@@ -23,6 +23,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { FolderPlus, MoreHorizontal, Plus } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { SiteIcon } from '@/components/SiteIcon';
+import { BookmarkTitleLabel } from '@/components/BookmarkTitleLabel';
+import { safeOpenUrl } from '@/lib/urlSafety';
 import type { Bookmark, BookmarkReorderItem } from '@/types';
 
 interface SortableTileProps {
@@ -52,6 +54,7 @@ function SortableTile({
   } = useSortable({ id: bookmark.id });
 
   const isMergeHighlighted = mergeState !== 'none';
+  const [hovered, setHovered] = useState(false);
 
   const style = {
     transform: isMergeHighlighted ? undefined : CSS.Transform.toString(transform),
@@ -65,6 +68,10 @@ function SortableTile({
       style={style}
       {...attributes}
       {...listeners}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={() => setHovered(false)}
       className="group relative flex flex-col items-center gap-2 select-none touch-none"
     >
       <div
@@ -163,12 +170,13 @@ function SortableTile({
         )}
       </div>
 
-      <span
+      <BookmarkTitleLabel
+        title={bookmark.title}
+        active={hovered}
+        disabled={isDragging || isMergeHighlighted}
         className="fg-site-label text-[13px] font-medium leading-[18px] text-center truncate"
         style={{ maxWidth: 'calc(var(--fg-icon-size, 64px) + 28px)' }}
-      >
-        {bookmark.title}
-      </span>
+      />
     </div>
   );
 }
@@ -247,7 +255,7 @@ export function BookmarkGrid() {
       setOpenFolderId(bm.id);
       return;
     }
-    window.open(bm.url, '_blank', 'noopener,noreferrer');
+    safeOpenUrl(bm.url, true);
   };
 
   const handleEdit = (bm: Bookmark) => {

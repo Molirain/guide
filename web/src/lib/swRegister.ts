@@ -156,6 +156,26 @@ export async function getOfflineCacheStatus(): Promise<OfflineCacheStatus> {
 }
 
 /**
+ * Purges only FocusGuide's favicon cache bucket (keeping App Shell and wallpapers intact).
+ */
+export async function clearFaviconOfflineCache(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await querySWMessage({ type: 'FG_CLEAR_FAVICON_CACHE' }, 1500);
+  } catch {
+    // Fallback below.
+  }
+  if ('caches' in window) {
+    try {
+      const names = await caches.keys();
+      await Promise.all(names.filter((n) => n.startsWith('fg-favicons-')).map((n) => caches.delete(n)));
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+}
+
+/**
  * Purges all FocusGuide Service Worker Cache Storage buckets (keeping server data intact)
  * and unregisters/reloads cleanly.
  */

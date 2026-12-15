@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,8 +28,10 @@ var (
 
 // Manager handles admin authentication for password-protected mode and passwordless single-user mode.
 type Manager struct {
-	password string
-	secret   []byte
+	password  string
+	secret    []byte
+	revokedMu sync.RWMutex
+	revoked   map[string]int64 // sha256(token) -> exp unix timestamp
 }
 
 // NewManager initializes an auth Manager. When adminPassword is empty, passwordless mode is enabled.
@@ -40,6 +43,7 @@ func NewManager(adminPassword, explicitSecret, dataDir string) (*Manager, error)
 	return &Manager{
 		password: adminPassword,
 		secret:   secret,
+		revoked:  make(map[string]int64),
 	}, nil
 }
 
@@ -85,7 +89,48 @@ func (m *Manager) Verify(token string) bool {
 	}
 	payload := parts[0] + "." + parts[1] + "." + parts[2]
 	expectedSig := m.sign(payload)
-	return subtle.ConstantTimeCompare([]byte(parts[3]), []byte(expectedSig)) == 1
+	if subtle.ConstantTimeCompare([]byte(parts[3]), []byte(expectedSig)) != 1 {
+		return false
+	}
+	return !m.isRevoked(token)
+}
+
+// Revoke invalidates a previously issued token immediately until its natural expiry.
+func (m *Manager) Revoke(token string) {
+	token = strings.TrimSpace(token)
+	if token == "" || !m.Required() {
+		return
+	}
+	exp := time.Now().Add(tokenTTL).Unix()
+	if parts := strings.Split(token, "."); len(parts) == 4 {
+		if parsed, err := strconv.ParseInt(parts[1], 10, 64); err == nil && parsed > 0 {
+			exp = parsed
+		}
+	}
+	sum := sha256.Sum256([]byte(token))
+	key := hex.EncodeToString(sum[:])
+
+	now := time.Now().Unix()
+	m.revokedMu.Lock()
+	for k, e := range m.revoked {
+		if e < now {
+			delete(m.revoked, k)
+		}
+	}
+	m.revoked[key] = exp
+	m.revokedMu.Unlock()
+}
+
+func (m *Manager) isRevoked(token string) bool {
+	sum := sha256.Sum256([]byte(token))
+	key := hex.EncodeToString(sum[:])
+	m.revokedMu.RLock()
+	exp, found := m.revoked[key]
+	m.revokedMu.RUnlock()
+	if !found {
+		return false
+	}
+	return time.Now().Unix() <= exp
 }
 
 // TokenTTLSeconds returns cookie max-age in seconds.

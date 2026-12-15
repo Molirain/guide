@@ -2,11 +2,13 @@
 
 现代极简风格的个人浏览器起始页（Startpage）与轻量级服务器探针平台（参考 Komari 风格）。
 
-- **沉浸式壁纸与细腻毛玻璃**：遵循 [DESIGN.md](DESIGN.md) 设计规范，支持 Bing 每日 8 日壁纸轮换、自定义壁纸上传、双图层交叉淡入、模糊度/暗度 60fps 实时调节与深浅色/跟随系统主题。
-- **高效检索与快捷指令**：一键切换 Bing / Google、自定义 Bang 快捷前缀（默认内置 `g` / `b` / `gh` / `bili` / `zh`）、JSONP 搜索联想（Bing / 百度可切换）以及 `@ ` 站内书签模糊直达。
-- **书签、文件夹与 4 级防破图图标**：支持 `@dnd-kit` 拖拽排序、拖入文件夹、长停重合新建文件夹与内联重命名；后端自动解析缓存网站 Favicon。
-- **日常与备考小组件**：时间戳防漂移番茄钟（自定义专注/短休/长休 + Notification + Web Audio 柔和提示音）、待办清单与自动保存便签、顶部置顶倒计时、Open-Meteo 免费天气与城市定位。
-- **轻量级服务器监控（Komari-like）**：纯 Go 无 CGO 单二进制后端 + 极简只读探针 `agent/`（无任何远程命令执行能力），60 点内存环形缓冲与 2 秒 WebSocket 实时广播。
+- **沉浸式壁纸与细腻毛玻璃**：遵循 [DESIGN.md](DESIGN.md) 设计规范，支持 Bing 每日壁纸轮换、历史壁纸加载与右键本地收藏、自定义壁纸上传、双图层交叉淡入、模糊度/暗度 60fps 实时调节、自定义浏览器标签页标题与深浅色/跟随系统主题。
+- **三层秒开与无感同步**：前端路由按需拆包 + 后端启动期预压缩静态 Gzip 与 JSON API Gzip + Service Worker 离线应用壳（持久化缓存壁纸/字体/图标）+ 聚合 `GET /api/v1/bootstrap`（`ETag / 304` 零字节协商）+ WebSocket `data_sync` 多端实时热同步。
+- **高效检索与快捷指令**：一键切换 Bing / Google、新标签页默认打开（`Alt+Enter` 当前页打开）、自定义 Bang 快捷前缀（默认内置 `g` / `b` / `gh` / `bili` / `zh`）、JSONP 搜索联想（Bing / 百度可切换）以及 `@ ` 站内书签模糊直达。
+- **书签、文件夹与两类智能图标**：支持每排列数/网格最大宽度/真实像素间距自定义、`@dnd-kit` 拖拽排序与拖入/合成文件夹、长名称悬停全名毛玻璃浮窗；图标自动分流——公开站点由服务端解析并每周后台静默刷新，自建 mTLS / 内网 / 被墙站点支持「浏览器直连」或浏览器代抓回传，并在设置面板支持一键重置图标缓存与热更新内网域名白名单。
+- **日常与备考小组件**：时间戳防漂移番茄钟（自定义专注/短休/长休 + Notification + Web Audio 柔和提示音）、待办清单（勾选完成与点击浮窗详情分离）与自动保存便签、顶部置顶倒计时、Open-Meteo 免费天气与城市定位。
+- **服务器监控 v2（Komari-like）**：纯 Go 无 CGO 单二进制后端 + 极简只读探针 `agent/`（无任何远程命令执行能力），支持 1 年 SQLite 降采样历史归档、地区矢量旗帜与官方 OS 图标、节点分组与拖拽排序、在线状态条、累计流量与带宽/负载详情折线图，以及探针端 mTLS 与证书零停机热重载。
+- **内置生产级安全加固**：严格限制通配符 CORS 凭证回显、SVG/上传资源 `CSP: sandbox` + `nosniff`、DNS 解析级防 SSRF、登录防爆破限流（10 次/5 分钟 `429`）与登出即时吊销 Token、WebSocket `Origin` 校验、前后端 URL 协议白名单、Gin 日志 Token 脱敏，以及可选 `PRIVATE_MODE=true` 全站私密模式。
 
 ---
 
@@ -17,9 +19,9 @@
 ├── .github/workflows/release.yml  # 打 v* 标签自动发布 GHCR 多架构镜像与全平台二进制
 ├── DESIGN.md                      # 完整设计系统与 CSS 令牌规范
 ├── docs/PROTOCOL.md               # 前后端与探针统一 REST / WebSocket 协议
-├── web/                           # Vite + React 19 + TypeScript + Tailwind CSS v4 前端
-├── server/                        # Go 1.23+ 后端（Gin + modernc.org/sqlite + coder/websocket + go:embed）
-├── agent/                         # 轻量级单文件服务器探针（gopsutil/v4 + WebSocket，无 RCE）
+├── web/                           # Vite + React 19 + TypeScript + Tailwind CSS v4 + SW 离线应用壳
+├── server/                        # Go 1.23+ 后端（Gin + modernc.org/sqlite + coder/websocket + go:embed + Gzip）
+├── agent/                         # 轻量级单文件服务器探针（gopsutil/v4 + WebSocket + mTLS 热重载，无 RCE）
 ├── data/                          # 运行时 SQLite、图标缓存、本地壁纸与 Bing 缓存（.gitignore 已忽略）
 ├── Makefile                       # 一键单二进制构建、测试与交叉编译
 ├── Dockerfile                     # 多阶段多架构（amd64/arm64）极简镜像构建
@@ -42,11 +44,13 @@ mkdir -p focusguide && cd focusguide
 # 下载 docker-compose.yml
 curl -fsSLO https://raw.githubusercontent.com/Molirain/guide/main/docker-compose.yml
 
-# 可选：写入 .env 设置管理员密码（留空则为单机免密模式）
+# 写入生产环境 .env（强烈建议在生产环境配置精确 CORS_ORIGINS 与强密码）
 cat <<'EOF' > .env
 PORT=8080
-ADMIN_PASSWORD=your-strong-password
 IMAGE_TAG=latest
+ADMIN_PASSWORD=your-strong-password
+PRIVATE_MODE=false
+CORS_ORIGINS=https://guide.example.com
 EOF
 
 # 从 GitHub 拉取最新镜像并后台启动
@@ -68,6 +72,7 @@ docker run -d \
   -v "$(pwd)/data:/app/data" \
   -e TZ=Asia/Shanghai \
   -e ADMIN_PASSWORD="your-strong-password" \
+  -e CORS_ORIGINS="https://guide.example.com" \
   ghcr.io/molirain/guide:latest
 ```
 
@@ -77,7 +82,7 @@ docker run -d \
 docker compose pull && docker compose up -d
 ```
 
-所有配置、书签、倒计时、图标缓存与上传壁纸均持久化在宿主机 `./data` 目录，升级镜像零数据丢失。
+所有配置、书签、倒计时、图标缓存、历史监控数据与上传壁纸均持久化在宿主机 `./data` 目录，升级镜像零数据丢失。页面左下角在后台同步完新版 Service Worker 后会给出刷新提示。
 
 ---
 
@@ -90,18 +95,36 @@ docker compose pull && docker compose up -d
 | `HOST` | `0.0.0.0` | 监听主机地址 |
 | `PORT` | `8080` | 监听端口 |
 | `DATA_DIR` | `./data`（容器内为 `/app/data`） | 运行时数据目录（SQLite、缓存图标、壁纸） |
-| `ADMIN_PASSWORD` | 空（单机免密） | 设置后写操作、导入导出与 `/api/v1/nodes` 需登录鉴权 |
+| `ADMIN_PASSWORD` | 空（单机免密） | 设置后写操作、导入导出与 `/api/v1/nodes` 需登录鉴权（内置 10 次/5 分钟防爆破限流） |
+| `PRIVATE_MODE` | `false` | 全站私密模式（需配合 `ADMIN_PASSWORD`）：开启后未登录访客无法读取书签/待办/壁纸/探针并自动弹出登录框 |
 | `AUTH_SECRET` | 自动生成于 `data/.auth_secret` | 鉴权 Token 签名密钥 |
-| `CORS_ORIGINS` | `*` | 允许跨域来源（逗号分隔） |
+| `CORS_ORIGINS` | `*` | 允许跨域来源（逗号分隔；**生产环境强烈建议填精确站点域名**如 `https://guide.example.com:8443`） |
+| `TRUSTED_PROXIES` | 私有网段与回环地址 | 受信任的反向代理 IP/CIDR（逗号分隔），用于解析 `X-Forwarded-For` 真实客户端 IP |
 | `MAX_UPLOAD_MB` | `15` | 自定义壁纸上传体积上限（MB） |
 | `TELEMETRY_RETENTION_DAYS` | `365` | 监控历史数据保留天数（默认 1 年，单节点约 1.1 MB/年） |
+| `FAVICON_CLIENT_CERT` | 空 | 可选：后端抓取 mTLS 自建站点图标时使用的客户端证书 PEM 路径（支持热重载） |
+| `FAVICON_CLIENT_KEY` | 空 | 可选：与 `FAVICON_CLIENT_CERT` 配对的私钥 PEM 路径 |
+| `FAVICON_CA_CERT` | 空 | 可选：自建站点使用私有 CA 签发服务端证书时的自定义 CA 路径 |
+| `FAVICON_ALLOW_HOSTS` | 空 | 可选：放行解析到内网 IP 的图标抓取域名白名单（如 `*.svc.example.com,nas.local`）；**也可直接在网页「设置 → 内网图标抓取白名单」中热编辑** |
 | `ENABLE_MOCK_NODES` | `false` | 开启 3 台模拟探针节点（生产环境建议保持 `false`） |
 | `GIN_MODE` | `debug`（容器内为 `release`） | 生产推荐 `release` |
 | `PUID` / `PGID` | `10001`（仅 Docker） | 容器启动自动修正 `/app/data` 归属后降权运行，无需宿主机手动 `chown` |
 
 ---
 
-## 3. Nginx 反向代理配置（含 WebSocket 支持）
+## 3. 自建内网 / mTLS 网站图标配置建议
+
+针对书签里包含的自建内网或 mTLS 站点（例如 `https://vault.svc.example.com:8443/`），FocusGuide 提供两种无痛方式：
+
+1. **零配置方案（推荐单机/已配证书电脑）**：
+   编辑该书签时将图标模式选为 **「浏览器直连」**（或保持「自动获取」等待自动记忆），页面会绕过服务端代理、直接由当前浏览器自动携带 mTLS 客户端证书加载目标站图标。
+2. **服务端代抓永久缓存（适合多设备/未装证书手机也能看图标）**：
+   - 在 `docker-compose.yml` 只读挂载客户端证书并配置 `FAVICON_CLIENT_CERT` / `FAVICON_CLIENT_KEY`（自签服务端证书额外配置 `FAVICON_CA_CERT`）；
+   - 如果该自建域名在容器内通过 Split-DNS 解析到私有内网 IP，打开网页 **设置 → 内网图标抓取白名单** 添加 `*.svc.example.com`（支持直接粘贴完整网址自动提取域名），保存后无需重启容器即刻生效。
+
+---
+
+## 4. Nginx 反向代理配置（含 WebSocket 支持）
 
 将 FocusGuide 部署在域名 HTTPS 后方时，务必为 `/api/v1/ws/telemetry` 与 `/api/v1/agent/ws` 透传 WebSocket 升级头并放宽上传体积：
 
@@ -139,18 +162,20 @@ server {
 }
 ```
 
+> 若在 Nginx Proxy Manager（NPM）中同时开启 mTLS（如 `8443` 端口），只需在 NPM 开启 **Websockets Support**，并在高级配置中设置 `client_max_body_size 20m;`、`proxy_read_timeout 3600s;` 与 `ssl_client_certificate` / `ssl_crl` / `ssl_verify_client on;`。服务端已内置静态预压缩 Gzip 与 API Gzip，反代无需额外配置即可自动压缩。
+
 ---
 
-## 4. 服务器探针 Agent 接入指南
+## 5. 服务器探针 Agent 接入指南
 
 `agent/` 为单文件轻量级只读采集器，**严格不包含任何 Shell/远程命令执行（RCE）代码**，内存占用极低。
 
-### 4.1 在 FocusGuide 网页中创建节点
+### 5.1 在 FocusGuide 网页中创建节点
 
 1. 点击首页顶部探针胶囊或进入「设置 → 服务器探针与节点管理 → 管理探针节点」。
-2. 填写节点名称、分组、地区（如 `JP 东京`、`HK 香港`、`SG 新加坡`、`US 洛杉矶`、`DE 法兰克福`、`CN 上海`，面板将自动渲染对应矢量地区旗帜）与系统标签并创建节点，复制系统自动生成的 `token`。
+2. 填写节点名称、分组、地区（如 `JP 东京`、`HK 香港`、`SG 新加坡`、`US 洛杉矶`、`DE 法兰克福`、`CN 上海`，面板将自动渲染对应矢量地区旗帜并美化地名显示）与系统标签并创建节点，复制系统自动生成的 `token`。已创建节点支持随时编辑分组/地区/名称、轮换 Token 以及按分组与卡片拖拽排序。
 
-### 4.2 从 GitHub Releases 下载预编译探针并配置 systemd（Linux）
+### 5.2 从 GitHub Releases 下载预编译探针并配置 systemd（Linux）
 
 ```bash
 # 1. 自动识别架构并从 GitHub Releases 下载最新静态二进制
@@ -185,7 +210,7 @@ sudo systemctl enable --now focusguide-agent
 sudo systemctl status focusguide-agent
 ```
 
-### 4.3 命令行直接运行 / Windows 节点
+### 5.3 命令行直接运行 / Windows 节点
 
 从 [GitHub Releases](https://github.com/Molirain/guide/releases/latest) 下载对应平台文件（支持 `linux-amd64`、`linux-arm64`、`windows-amd64.exe`、`darwin-amd64`、`darwin-arm64`）：
 
@@ -207,12 +232,12 @@ sudo systemctl status focusguide-agent
 - `--client-key` / `FOCUSGUIDE_CLIENT_KEY`：mTLS 客户端私钥 PEM 路径
 - `--ca-cert` / `FOCUSGUIDE_CA_CERT`：可选自定义 CA 根证书 PEM 路径（支持多 CA 合并文件与热重载，自签服务端证书时可替代 `--insecure`）
 
-### 4.4 探针更新与指定版本回滚（Linux）
+### 5.4 探针更新与指定版本回滚（Linux）
 
 探针仅依赖单一静态二进制文件，更新时**不会覆盖** `/etc/focusguide-agent.env` 中的 Token 与证书配置：
 
 ```bash
-# 1. 自动识别架构（如需锁定或回滚指定版本，把 VERSION 改为例如 tags/v1.1.0）
+# 1. 自动识别架构（如需锁定或回滚指定版本，把下方 URL 改为对应版本 tag）
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64)  AGENT_BIN="focusguide-agent-linux-amd64" ;;
@@ -240,7 +265,7 @@ sudo systemctl restart focusguide-agent
 sudo journalctl -u focusguide-agent -n 20 --no-pager
 ```
 
-### 4.5 mTLS 证书部署与零停机轮换（含更换 CA 根证书）
+### 5.5 mTLS 证书部署与零停机轮换（含更换 CA 根证书）
 
 #### 1. 首次部署客户端证书
 
@@ -290,7 +315,7 @@ FOCUSGUIDE_CLIENT_KEY=/etc/focusguide/mtls/client.key
 
 ---
 
-## 5. 发布新版本（触发 GitHub Actions 自动构建）
+## 6. 发布新版本（触发 GitHub Actions 自动构建）
 
 工作流 [.github/workflows/release.yml](.github/workflows/release.yml) 仅在推送以 `v` 开头的版本标签时触发：
 
@@ -308,7 +333,7 @@ git push origin v1.0.0
 
 ---
 
-## 6. 本地开发与源码单二进制构建
+## 7. 本地开发与源码单二进制构建
 
 环境要求：**Go 1.23+**、**Node.js 20+**。
 

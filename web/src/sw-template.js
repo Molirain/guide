@@ -4,7 +4,7 @@ const PRECACHE_URLS = __FG_PRECACHE_URLS__;
 
 const SHELL_CACHE = `fg-shell-${BUILD_ID}`;
 const MEDIA_CACHE = 'fg-media-v1';
-const FAVICON_CACHE = 'fg-favicons-v1';
+const FAVICON_CACHE = 'fg-favicons-v2';
 const FONT_CACHE = 'fg-fonts-v1';
 
 const MAX_MEDIA_ENTRIES = 32;
@@ -101,6 +101,18 @@ self.addEventListener('message', (event) => {
       (async () => {
         const names = await caches.keys();
         await Promise.all(names.filter((n) => n.startsWith('fg-')).map((n) => caches.delete(n)));
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage({ ok: true });
+        }
+      })(),
+    );
+    return;
+  }
+
+  if (data.type === 'FG_CLEAR_FAVICON_CACHE') {
+    event.waitUntil(
+      (async () => {
+        await caches.delete(FAVICON_CACHE);
         if (event.ports && event.ports[0]) {
           event.ports[0].postMessage({ ok: true });
         }
@@ -223,6 +235,50 @@ async function handleStaleWhileRevalidate(request, cacheName, maxEntries, event)
   return fetch(request);
 }
 
+async function handleFavicon(request, url, event) {
+  const cache = await caches.open(FAVICON_CACHE);
+  const targetParam = url.searchParams.get('url');
+  const canonicalUrl = targetParam
+    ? `${url.origin}/api/v1/favicon?url=${encodeURIComponent(targetParam)}`
+    : request.url;
+  const isExplicitRefresh = url.searchParams.has('v');
+
+  const fetchAndSync = async () => {
+    try {
+      const resp = await fetch(new Request(canonicalUrl, { cache: 'no-cache', credentials: 'same-origin' }));
+      if (resp && resp.ok) {
+        await cache.put(canonicalUrl, resp.clone());
+        void trimCache(FAVICON_CACHE, MAX_FAVICON_ENTRIES);
+      } else if (resp && (resp.status === 404 || resp.status === 410)) {
+        // Evict stale/deleted server cache immediately so mTLS/direct icons never revert to zombie icons on F5.
+        await cache.delete(canonicalUrl);
+      }
+      return resp;
+    } catch {
+      return null;
+    }
+  };
+
+  if (isExplicitRefresh) {
+    const fresh = await fetchAndSync();
+    if (fresh) return fresh;
+    const fallback = await cache.match(canonicalUrl);
+    if (fallback) return fallback;
+    return fetch(request);
+  }
+
+  const cached = await cache.match(canonicalUrl);
+  const revalidate = fetchAndSync();
+  if (cached) {
+    event.waitUntil(revalidate);
+    return cached;
+  }
+
+  const fresh = await revalidate;
+  if (fresh) return fresh;
+  return fetch(request);
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -261,9 +317,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Cached favicons from FocusGuide backend -> Stale-While-Revalidate (only caches HTTP 200)
+  // 5. Cached favicons from FocusGuide backend -> Canonical-key SWR with 404 eviction & refresh overwrite
   if (sameOrigin && url.pathname === '/api/v1/favicon') {
-    event.respondWith(handleStaleWhileRevalidate(request, FAVICON_CACHE, MAX_FAVICON_ENTRIES, event));
+    event.respondWith(handleFavicon(request, url, event));
     return;
   }
 

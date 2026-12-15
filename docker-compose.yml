@@ -23,6 +23,8 @@ services:
       PGID: "${PGID:-10001}"
       # 设置后写操作、导入导出与 /api/v1/nodes 需要登录鉴权；留空为单机免密模式
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # 可选：全站私密模式（需配合 ADMIN_PASSWORD），开启后未登录访客无法读取书签/待办/探针数据
+      PRIVATE_MODE: "${PRIVATE_MODE:-false}"
       # 可选固定 HMAC 签名密钥（留空时自动生成并保存在 /app/data/.auth_secret）
       AUTH_SECRET: "${AUTH_SECRET:-}"
       # 自定义壁纸最大上传体积（MB）
@@ -31,9 +33,11 @@ services:
       TELEMETRY_RETENTION_DAYS: "${TELEMETRY_RETENTION_DAYS:-365}"
       # 设为 true 可开启 3 台模拟探针节点（生产环境建议保持 false）
       ENABLE_MOCK_NODES: "${ENABLE_MOCK_NODES:-false}"
-      # 允许跨域来源列表（逗号分隔）
+      # 允许跨域来源列表（生产环境建议填精确域名，如 https://guide.example.com:8443）
       CORS_ORIGINS: "${CORS_ORIGINS:-*}"
       # 可选：若书签中包含自建 mTLS 站点，可挂载客户端证书让后端直接抓取并永久缓存图标
       FAVICON_CLIENT_CERT: "${FAVICON_CLIENT_CERT:-}"
       FAVICON_CLIENT_KEY: "${FAVICON_CLIENT_KEY:-}"
       FAVICON_CA_CERT: "${FAVICON_CA_CERT:-}"
+      # 可选：允许解析到内网 IP 的自建站点白名单（逗号分隔，支持 *.example.com）
+      FAVICON_ALLOW_HOSTS: "${FAVICON_ALLOW_HOSTS:-}"

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -73,11 +74,19 @@ func (s *Store) CreateBookmark(ctx context.Context, b model.Bookmark) (model.Boo
 	if b.Type != "link" && b.Type != "folder" {
 		return b, fmt.Errorf("%w: type must be link or folder", ErrInvalid)
 	}
-	if b.Type == "link" && b.URL == "" {
-		return b, fmt.Errorf("%w: url is required for link bookmark", ErrInvalid)
+	if b.Type == "link" {
+		if b.URL == "" {
+			return b, fmt.Errorf("%w: url is required for link bookmark", ErrInvalid)
+		}
+		if !isSafeBookmarkURL(b.URL) {
+			return b, fmt.Errorf("%w: bookmark url must use http:// or https://", ErrInvalid)
+		}
 	}
 	if b.IconType == "" {
 		b.IconType = "auto"
+	}
+	if !isSafeIconValue(b.IconType, b.IconValue) {
+		return b, fmt.Errorf("%w: unsafe icon_value", ErrInvalid)
 	}
 	if b.ParentID != nil && strings.TrimSpace(*b.ParentID) == "" {
 		b.ParentID = nil
@@ -136,14 +145,20 @@ func (s *Store) UpdateBookmark(ctx context.Context, id string, patch model.Bookm
 		existing.Type = patch.Type
 	}
 	if existing.Type == "link" {
-		if url := strings.TrimSpace(patch.URL); url != "" {
-			existing.URL = url
+		if u := strings.TrimSpace(patch.URL); u != "" {
+			if !isSafeBookmarkURL(u) {
+				return existing, fmt.Errorf("%w: bookmark url must use http:// or https://", ErrInvalid)
+			}
+			existing.URL = u
 		}
 	} else {
 		existing.URL = ""
 	}
 	if patch.IconType != "" {
 		existing.IconType = patch.IconType
+	}
+	if !isSafeIconValue(existing.IconType, patch.IconValue) {
+		return existing, fmt.Errorf("%w: unsafe icon_value", ErrInvalid)
 	}
 	existing.IconValue = patch.IconValue
 	existing.SortOrder = patch.SortOrder
@@ -281,4 +296,46 @@ func (s *Store) ReorderBookmarks(ctx context.Context, items []model.BookmarkReor
 	}
 	s.bumpRevision(ctx, "bookmarks")
 	return nil
+}
+
+func isSafeBookmarkURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if !strings.Contains(trimmed, "://") {
+		// Reject schemes like javascript:alert(1) or data:text/html
+		if strings.Contains(trimmed, ":") && !strings.HasPrefix(trimmed, "/") {
+			return false
+		}
+		trimmed = "https://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Host != ""
+}
+
+func isSafeIconValue(iconType, raw string) bool {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return true
+	}
+	switch iconType {
+	case "url":
+		if strings.HasPrefix(val, "/uploads/") {
+			return true
+		}
+		return isSafeBookmarkURL(val)
+	case "upload":
+		lower := strings.ToLower(val)
+		if strings.HasPrefix(val, "/uploads/") {
+			return true
+		}
+		return strings.HasPrefix(lower, "data:image/") && !strings.Contains(lower, "data:image/svg+xml") || strings.HasPrefix(lower, "data:image/svg+xml;base64,")
+	default:
+		return true
+	}
 }

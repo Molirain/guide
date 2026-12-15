@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,13 +26,14 @@ import (
 )
 
 const (
-	faviconCacheTTL    = 7 * 24 * time.Hour
-	negativeCacheTTL   = 10 * time.Minute
-	maxHTMLReadBytes   = 512 * 1024 // 512 KB
-	maxFaviconBytes    = 2 << 20    // 2 MB (server-side download cap)
-	maxClientIconBytes = 512 * 1024 // 512 KB (client upload cap)
-	faviconHTTPTimeout = 6 * time.Second
-	faviconUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	faviconCacheTTL         = 7 * 24 * time.Hour
+	negativeCacheTTL        = 10 * time.Minute
+	maxHTMLReadBytes        = 512 * 1024 // 512 KB
+	maxFaviconBytes         = 2 << 20    // 2 MB (server-side download cap)
+	maxClientIconBytes      = 512 * 1024 // 512 KB (client upload cap)
+	maxCachedFaviconEntries = 500        // Prevent unbounded disk growth under untrusted requests
+	faviconHTTPTimeout      = 6 * time.Second
+	faviconUserAgent        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 var (
@@ -62,29 +64,137 @@ type FaviconService struct {
 	client            *http.Client
 	allowPrivateHosts bool
 
+	allowMu           sync.RWMutex
+	envAllowHosts     []string
+	dynamicAllowHosts []string
+
 	negMu    sync.RWMutex
 	negCache map[string]time.Time // cacheKey -> failure expiry time
+
+	refreshMu       sync.Mutex
+	refreshInFlight map[string]bool
 }
 
 // NewFaviconService creates a FaviconService saving icons into iconsDir.
 func NewFaviconService(iconsDir string) *FaviconService {
 	_ = os.MkdirAll(iconsDir, 0o755)
-	return &FaviconService{
-		iconsDir: iconsDir,
-		client: &http.Client{
-			Timeout: faviconHTTPTimeout,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-			},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return errors.New("too many redirects")
+	s := &FaviconService{
+		iconsDir:        iconsDir,
+		negCache:        make(map[string]time.Time),
+		refreshInFlight: make(map[string]bool),
+	}
+	s.client = s.buildHTTPClient(nil)
+	return s
+}
+
+// WithAllowedHosts configures the baseline env-var host/suffix allowlist (e.g. "*.svc.molirain.com")
+// permitted even when resolving to private/internal IPs (useful for split-DNS self-hosted mTLS sites).
+func (s *FaviconService) WithAllowedHosts(hosts []string) *FaviconService {
+	cleaned := cleanHostPatterns(hosts)
+	s.allowMu.Lock()
+	s.envAllowHosts = cleaned
+	s.allowMu.Unlock()
+	return s
+}
+
+// SetDynamicAllowedHosts hot-updates the UI-managed host/suffix allowlist without restarting the server.
+// Also clears negative cache entries so newly allowlisted internal origins fetch immediately.
+func (s *FaviconService) SetDynamicAllowedHosts(hosts []string) {
+	cleaned := cleanHostPatterns(hosts)
+	s.allowMu.Lock()
+	s.dynamicAllowHosts = cleaned
+	s.allowMu.Unlock()
+
+	s.negMu.Lock()
+	s.negCache = make(map[string]time.Time)
+	s.negMu.Unlock()
+}
+
+func cleanHostPatterns(hosts []string) []string {
+	cleaned := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		trimmed := strings.ToLower(strings.TrimSpace(h))
+		if trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	return cleaned
+}
+
+func (s *FaviconService) buildHTTPClient(tlsCfg *tls.Config) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   4 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Client{
+		Timeout: faviconHTTPTimeout,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: tlsCfg,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
 				}
-				return nil
+				if s.allowPrivateHosts || s.isHostAllowlisted(host) {
+					return dialer.DialContext(ctx, network, addr)
+				}
+				if isPrivateOrLocalHost(host) {
+					return nil, fmt.Errorf("%w: private or local host blocked", ErrInvalidFaviconURL)
+				}
+				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if err != nil || len(ips) == 0 {
+					return nil, fmt.Errorf("resolve host %q: %w", host, err)
+				}
+				var safeIP net.IP
+				for _, ipAddr := range ips {
+					if isDisallowedIP(ipAddr.IP) {
+						return nil, fmt.Errorf("%w: host resolves to private or reserved IP", ErrInvalidFaviconURL)
+					}
+					if safeIP == nil {
+						safeIP = ipAddr.IP
+					}
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP.String(), port))
 			},
 		},
-		negCache: make(map[string]time.Time),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+				return errors.New("invalid redirect scheme")
+			}
+			if !s.allowPrivateHosts && !s.isHostAllowlisted(req.URL.Hostname()) && isPrivateOrLocalHost(req.URL.Hostname()) {
+				return fmt.Errorf("%w: redirect to private host blocked", ErrInvalidFaviconURL)
+			}
+			return nil
+		},
 	}
+}
+
+func (s *FaviconService) isHostAllowlisted(host string) bool {
+	lower := strings.ToLower(strings.TrimSpace(host))
+	if lower == "" {
+		return false
+	}
+	s.allowMu.RLock()
+	defer s.allowMu.RUnlock()
+	return matchHostPatterns(lower, s.envAllowHosts) || matchHostPatterns(lower, s.dynamicAllowHosts)
+}
+
+func matchHostPatterns(lowerHost string, patterns []string) bool {
+	for _, pat := range patterns {
+		if strings.HasPrefix(pat, "*.") {
+			suffix := pat[1:] // ".example.com"
+			if strings.HasSuffix(lowerHost, suffix) && len(lowerHost) > len(suffix) {
+				return true
+			}
+		} else if lowerHost == pat {
+			return true
+		}
+	}
+	return false
 }
 
 // SetAllowPrivateHosts enables fetching loopback/private addresses (intended for tests).
@@ -145,31 +255,99 @@ func (s *FaviconService) WithMTLS(clientCertPath, clientKeyPath, caCertPath stri
 		tlsCfg.RootCAs = pool
 	}
 
-	s.client = &http.Client{
-		Timeout: faviconHTTPTimeout,
-		Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: tlsCfg,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("too many redirects")
-			}
-			return nil
-		},
-	}
+	s.client = s.buildHTTPClient(tlsCfg)
 	return nil
 }
 
-// HasCached reports whether a valid cached icon already exists on disk for rawURL's origin.
+// HasCached reports whether a valid, non-stale cached icon already exists on disk for rawURL's origin.
+// Client-uploaded icons stay usable forever on GET /favicon, but are reported stale here after 7 days
+// so visiting browsers with proxy/access can silently refresh them weekly (falling back to old cache on failure).
 func (s *FaviconService) HasCached(rawURL string) bool {
 	parsed, err := normalizeTargetURL(rawURL)
 	if err != nil {
 		return false
 	}
 	cacheKey := hashString(parsed.Scheme + "://" + parsed.Host)
-	_, ok, _ := s.readCacheEntry(cacheKey)
-	return ok
+	_, ok, fresh := s.readCacheEntry(cacheKey)
+	return ok && fresh
+}
+
+// PurgeAll deletes every cached favicon file on disk and resets negative cache entries.
+func (s *FaviconService) PurgeAll() error {
+	s.negMu.Lock()
+	s.negCache = make(map[string]time.Time)
+	s.negMu.Unlock()
+
+	if s.iconsDir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(s.iconsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".bin") || strings.HasSuffix(name, ".meta.json") {
+			_ = os.Remove(filepath.Join(s.iconsDir, name))
+		}
+	}
+	return nil
+}
+
+// StartWeeklyRefresher periodically refreshes server-fetched icons that are older than 7 days
+// in the background so public sites automatically stay up to date without blocking page loads.
+func (s *FaviconService) StartWeeklyRefresher(ctx context.Context, listURLs func(context.Context) []string) {
+	if listURLs == nil {
+		return
+	}
+	runPass := func() {
+		urls := listURLs(ctx)
+		seen := make(map[string]struct{}, len(urls))
+		for _, raw := range urls {
+			if ctx.Err() != nil {
+				return
+			}
+			parsed, err := normalizeTargetURL(raw)
+			if err != nil || (!s.allowPrivateHosts && isPrivateOrLocalHost(parsed.Hostname())) {
+				continue
+			}
+			origin := parsed.Scheme + "://" + parsed.Host
+			if _, dup := seen[origin]; dup {
+				continue
+			}
+			seen[origin] = struct{}{}
+
+			cacheKey := hashString(origin)
+			res, hasDisk, fresh := s.readCacheEntry(cacheKey)
+			if hasDisk && (fresh || res.Source == "client") {
+				continue
+			}
+			if !hasDisk {
+				// Only refresh already server-managed origins automatically; uncached origins are fetched on demand.
+				continue
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, _ = s.fetchRemoteAndCache(reqCtx, parsed, cacheKey)
+			cancel()
+		}
+	}
+
+	ticker := time.NewTicker(12 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runPass()
+		}
+	}
 }
 
 // FilterMissing returns the subset of URLs whose origins do not yet have a cached icon on disk.
@@ -248,14 +426,14 @@ func (s *FaviconService) Refresh(ctx context.Context, rawURL string) (*FaviconRe
 }
 
 // Fetch returns a cached or freshly fetched favicon for rawURL.
-// Client-synced icons never expire; expired server-fetched icons gracefully fall back
-// to stale disk data if re-fetching fails (e.g. site blocked from server).
+// Existing disk icons are returned immediately with zero wait; expired server-fetched icons (>7 days)
+// trigger a deduplicated background refresh while still serving the valid disk icon immediately.
 func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResult, error) {
 	parsed, err := normalizeTargetURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	if !s.allowPrivateHosts && isPrivateOrLocalHost(parsed.Hostname()) {
+	if !s.allowPrivateHosts && !s.isHostAllowlisted(parsed.Hostname()) && isPrivateOrLocalHost(parsed.Hostname()) {
 		return nil, fmt.Errorf("%w: private or local hosts are blocked", ErrInvalidFaviconURL)
 	}
 
@@ -263,17 +441,55 @@ func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResu
 	cacheKey := hashString(origin)
 
 	stale, hasDisk, fresh := s.readCacheEntry(cacheKey)
-	if hasDisk && fresh {
+	if hasDisk {
+		if fresh || stale.Source == "client" {
+			return stale, nil
+		}
+		// Expired server-fetched icon (>7 days): serve immediately and refresh silently in background.
+		if !s.isNegativeCached(cacheKey) {
+			s.triggerBackgroundRefresh(parsed, cacheKey)
+		}
 		return stale, nil
 	}
 
 	// Avoid blocking repeatedly for blocked/unreachable origins within the short negative TTL.
 	if s.isNegativeCached(cacheKey) {
-		if hasDisk {
-			return stale, nil
-		}
 		return nil, ErrFaviconNotFound
 	}
+
+	res, err := s.fetchRemoteAndCache(ctx, parsed, cacheKey)
+	if err != nil {
+		s.setNegativeCache(cacheKey)
+		return nil, err
+	}
+	return res, nil
+}
+
+func (s *FaviconService) triggerBackgroundRefresh(parsed *url.URL, cacheKey string) {
+	s.refreshMu.Lock()
+	if s.refreshInFlight[cacheKey] {
+		s.refreshMu.Unlock()
+		return
+	}
+	s.refreshInFlight[cacheKey] = true
+	s.refreshMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.refreshMu.Lock()
+			delete(s.refreshInFlight, cacheKey)
+			s.refreshMu.Unlock()
+		}()
+		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := s.fetchRemoteAndCache(bgCtx, parsed, cacheKey); err != nil {
+			s.setNegativeCache(cacheKey)
+		}
+	}()
+}
+
+func (s *FaviconService) fetchRemoteAndCache(ctx context.Context, parsed *url.URL, cacheKey string) (*FaviconResult, error) {
+	origin := parsed.Scheme + "://" + parsed.Host
 
 	// Step 1: Try parsing HTML <link rel="icon"> tags on target page.
 	candidates := s.discoverIconURLs(ctx, parsed)
@@ -296,7 +512,7 @@ func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResu
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			continue
 		}
-		if !s.allowPrivateHosts && isPrivateOrLocalHost(u.Hostname()) {
+		if !s.allowPrivateHosts && !s.isHostAllowlisted(u.Hostname()) && isPrivateOrLocalHost(u.Hostname()) {
 			continue
 		}
 		res, err := s.downloadIcon(ctx, iconURL)
@@ -308,11 +524,6 @@ func (s *FaviconService) Fetch(ctx context.Context, rawURL string) (*FaviconResu
 		}
 	}
 
-	s.setNegativeCache(cacheKey)
-	if hasDisk {
-		// Never break a previously working cached icon just because refresh failed.
-		return stale, nil
-	}
 	return nil, ErrFaviconNotFound
 }
 
@@ -514,7 +725,7 @@ func (s *FaviconService) readCacheEntry(key string) (*FaviconResult, bool, bool)
 	if err != nil || len(data) == 0 {
 		return nil, false, false
 	}
-	fresh := meta.Source == "client" || time.Since(time.Unix(meta.FetchedAt, 0)) <= faviconCacheTTL
+	fresh := time.Since(time.Unix(meta.FetchedAt, 0)) <= faviconCacheTTL
 	return &FaviconResult{
 		Data:        data,
 		ContentType: meta.ContentType,
@@ -541,7 +752,50 @@ func (s *FaviconService) writeCache(key, sourceURL string, res *FaviconResult, s
 	if err := os.WriteFile(filepath.Join(s.iconsDir, key+".bin"), res.Data, 0o644); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.iconsDir, key+".meta.json"), metaBytes, 0o644)
+	if err := os.WriteFile(filepath.Join(s.iconsDir, key+".meta.json"), metaBytes, 0o644); err != nil {
+		return err
+	}
+	s.pruneDiskCacheIfNeeded()
+	return nil
+}
+
+func (s *FaviconService) pruneDiskCacheIfNeeded() {
+	if s.iconsDir == "" || maxCachedFaviconEntries <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(s.iconsDir)
+	if err != nil {
+		return
+	}
+	type metaFile struct {
+		key     string
+		modTime time.Time
+	}
+	var metas []metaFile
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".meta.json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		metas = append(metas, metaFile{
+			key:     strings.TrimSuffix(e.Name(), ".meta.json"),
+			modTime: info.ModTime(),
+		})
+	}
+	if len(metas) <= maxCachedFaviconEntries {
+		return
+	}
+	sort.Slice(metas, func(i, j int) bool {
+		return metas[i].modTime.Before(metas[j].modTime)
+	})
+	excess := len(metas) - maxCachedFaviconEntries
+	for i := 0; i < excess; i++ {
+		_ = os.Remove(filepath.Join(s.iconsDir, metas[i].key+".bin"))
+		_ = os.Remove(filepath.Join(s.iconsDir, metas[i].key+".meta.json"))
+	}
 }
 
 func normalizeTargetURL(raw string) (*url.URL, error) {
@@ -564,11 +818,30 @@ func normalizeTargetURL(raw string) (*url.URL, error) {
 
 func isPrivateOrLocalHost(host string) bool {
 	lower := strings.ToLower(strings.TrimSpace(host))
-	if lower == "localhost" || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal") {
+	if lower == "localhost" || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal") || strings.HasSuffix(lower, ".localhost") {
 		return true
 	}
 	if ip := net.ParseIP(lower); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+		return isDisallowedIP(ip)
+	}
+	return false
+}
+
+func isDisallowedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	// Block CGNAT 100.64.0.0/10 and IPv4-mapped private/loopback addresses.
+	if v4 := ip.To4(); v4 != nil {
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+		if v4[0] == 0 {
+			return true
+		}
 	}
 	return false
 }

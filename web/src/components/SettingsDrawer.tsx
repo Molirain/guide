@@ -21,7 +21,14 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { applyThemeMode, setLiveCSSVar } from '@/lib/appearance';
-import { clearAllOfflineCaches, getOfflineCacheStatus, type OfflineCacheStatus } from '@/lib/swRegister';
+import { api } from '@/lib/api';
+import { clearAllOriginDirectHints } from '@/lib/faviconSync';
+import {
+  clearAllOfflineCaches,
+  clearFaviconOfflineCache,
+  getOfflineCacheStatus,
+  type OfflineCacheStatus,
+} from '@/lib/swRegister';
 import type {
   AppConfig,
   BingWallpaper,
@@ -97,6 +104,8 @@ export function SettingsDrawer() {
   const [cacheStatus, setCacheStatus] = useState<OfflineCacheStatus | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
+  const [resettingIcons, setResettingIcons] = useState(false);
+  const [allowHostInput, setAllowHostInput] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -125,12 +134,83 @@ export function SettingsDrawer() {
     setClearingCache(true);
     try {
       await clearAllOfflineCaches();
+      clearAllOriginDirectHints();
       useAppStore.setState({ bootstrapETag: '' });
       showToast('本地离线缓存已清空，正在重新加载…', 'info');
       window.setTimeout(() => window.location.reload(), 250);
     } finally {
       setClearingCache(false);
     }
+  };
+
+  const handleResetAllFavicons = async () => {
+    setResettingIcons(true);
+    try {
+      try {
+        await api.clearFaviconCache();
+      } catch {
+        // Guest mode without write permission still clears local browser favicon cache.
+      }
+      await clearFaviconOfflineCache();
+      clearAllOriginDirectHints();
+      showToast('已重置全部网站图标缓存，正在重新拉取…', 'success');
+      window.setTimeout(() => window.location.reload(), 250);
+    } finally {
+      setResettingIcons(false);
+    }
+  };
+
+  const normalizeHostDraft = (raw: string): string => {
+    let s = raw.trim().toLowerCase();
+    if (!s) return '';
+    if (s.includes('://')) {
+      try {
+        s = new URL(s).hostname.toLowerCase();
+      } catch {
+        return '';
+      }
+    } else {
+      const slash = s.indexOf('/');
+      if (slash >= 0) s = s.slice(0, slash);
+      const colon = s.indexOf(':');
+      if (colon >= 0) s = s.slice(0, colon);
+    }
+    s = s.trim();
+    if (!s || s === '*' || s === '*.') return '';
+    const check = s.startsWith('*.') ? s.slice(2) : s;
+    if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(check) || check.includes('..')) {
+      return '';
+    }
+    return s;
+  };
+
+  const handleAddAllowHost = async () => {
+    const cleaned = normalizeHostDraft(allowHostInput);
+    if (!cleaned) {
+      showToast('请输入合法域名或通配符，例如 *.svc.molirain.com 或 nas.local', 'error');
+      return;
+    }
+    const existing = config.favicon_allow_hosts || [];
+    if (existing.includes(cleaned)) {
+      setAllowHostInput('');
+      showToast(`${cleaned} 已在白名单中`, 'info');
+      return;
+    }
+    setAllowHostInput('');
+    await saveConfig({
+      ...config,
+      favicon_allow_hosts: [...existing, cleaned],
+    });
+    showToast(`已放行内网图标域名：${cleaned}`, 'success');
+  };
+
+  const handleRemoveAllowHost = async (host: string) => {
+    const existing = config.favicon_allow_hosts || [];
+    await saveConfig({
+      ...config,
+      favicon_allow_hosts: existing.filter((item) => item !== host),
+    });
+    showToast(`已移除放行域名：${host}`, 'info');
   };
 
   // Live 60fps local slider drafts (mutate CSS variables directly without triggering app-wide rerenders)
@@ -1444,6 +1524,82 @@ export function SettingsDrawer() {
               </span>
             </button>
 
+            {/* Internal / Self-Hosted Favicon Allowlist (Hot-Reloaded) */}
+            <div className="fg-glass-nested rounded-xl px-4 py-3 space-y-2.5">
+              <div>
+                <div className="text-[13px] font-medium" style={{ color: 'var(--fg-text-strong)' }}>
+                  内网图标抓取白名单
+                </div>
+                <div className="text-[11px] leading-relaxed mt-0.5" style={{ color: 'var(--fg-text-muted)' }}>
+                  默认防 SSRF 会拦截解析到内网 IP 的站点；在此放行自建域名（支持 <code className="fg-mono">*.example.com</code>），保存即刻生效。
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={allowHostInput}
+                  onChange={(e) => setAllowHostInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleAddAllowHost();
+                    }
+                  }}
+                  placeholder="*.svc.molirain.com 或 nas.local"
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg text-[12px] fg-mono outline-none"
+                  style={{
+                    backgroundColor: 'var(--fg-glass-base-bg)',
+                    border: '1px solid var(--fg-border-subtle)',
+                    color: 'var(--fg-text-strong)',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleAddAllowHost()}
+                  className="h-8 px-3 rounded-lg text-[12px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: 'var(--fg-primary-tint)',
+                    border: '1px solid var(--fg-border-focus)',
+                    color: 'var(--fg-primary)',
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>添加</span>
+                </button>
+              </div>
+
+              {(config.favicon_allow_hosts || []).length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {(config.favicon_allow_hosts || []).map((host) => (
+                    <span
+                      key={host}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] fg-mono"
+                      style={{
+                        backgroundColor: 'var(--fg-glass-base-bg)',
+                        border: '1px solid var(--fg-border-subtle)',
+                        color: 'var(--fg-text-primary)',
+                      }}
+                    >
+                      <span>{host}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveAllowHost(host)}
+                        className="opacity-65 hover:opacity-100 cursor-pointer"
+                        aria-label={`移除 ${host}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
+                  暂无前端自定义白名单（环境变量 FAVICON_ALLOW_HOSTS 同样会自动生效）
+                </div>
+              )}
+            </div>
+
             {/* Offline Instant-Start Cache & Live Sync Status */}
             <div className="fg-glass-nested rounded-xl px-4 py-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -1512,9 +1668,23 @@ export function SettingsDrawer() {
                   }}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>{clearingCache ? '清理中…' : '清理缓存并刷新'}</span>
+                  <span>{clearingCache ? '清理中…' : '清理本地缓存'}</span>
                 </button>
               </div>
+              <button
+                type="button"
+                disabled={resettingIcons}
+                onClick={() => void handleResetAllFavicons()}
+                className="w-full px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fg-glass-base-bg)',
+                  border: '1px solid var(--fg-border-subtle)',
+                  color: 'var(--fg-text-secondary)',
+                }}
+              >
+                <ImageIcon className="w-3.5 h-3.5" style={{ color: 'var(--fg-primary)' }} />
+                <span>{resettingIcons ? '重置中…' : '重置全部图标缓存（清除旧图并重抓）'}</span>
+              </button>
             </div>
 
             {/* Admin Auth Status Row */}

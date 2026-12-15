@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getFaviconCacheVersion, subscribeFaviconCache } from '@/lib/faviconSync';
+import {
+  getFaviconCacheVersion,
+  isOriginDirect,
+  markOriginDirect,
+  subscribeFaviconCache,
+} from '@/lib/faviconSync';
 
 interface SiteIconProps {
   title: string;
   url: string;
-  iconType?: 'auto' | 'url' | 'upload' | 'lucide' | 'text';
+  iconType?: 'auto' | 'direct' | 'url' | 'upload' | 'lucide' | 'text';
   iconValue?: string;
   size?: 'lg' | 'md' | 'sm';
   className?: string;
@@ -82,25 +87,40 @@ export function SiteIcon({
     }
     const cleanUrl = url.trim();
     if (cleanUrl) {
-      const verSuffix = cacheVersion > 0 ? `&v=${cacheVersion}` : '';
-      list.push(`/api/v1/favicon?url=${encodeURIComponent(cleanUrl)}${verSuffix}`);
-
       const { origin, host, hasCustomPort } = parseUrlParts(cleanUrl);
-      // Direct browser <img> hits preserve custom ports (e.g. :8443), attach browser mTLS
-      // client certificates automatically (e.g. Win11 AutoSelectCertificateForUrls), and bypass CORS.
-      if (origin) {
-        list.push(`${origin}/favicon.ico`);
-        list.push(`${origin}/favicon.svg`);
-        list.push(`${origin}/favicon.png`);
-        list.push(`${origin}/logo.png`);
-        list.push(`${origin}/logo.svg`);
-        list.push(`${origin}/apple-touch-icon.png`);
-        list.push(`${origin}/images/favicon-32x32.png`);
+      const directProbes = origin
+        ? [
+            `${origin}/favicon.ico`,
+            `${origin}/favicon.svg`,
+            `${origin}/favicon.png`,
+            `${origin}/logo.png`,
+            `${origin}/logo.svg`,
+            `${origin}/apple-touch-icon.png`,
+            `${origin}/images/favicon-32x32.png`,
+          ]
+        : [];
+
+      const verSuffix = cacheVersion > 0 ? `&v=${cacheVersion}` : '';
+      const serverProxyUrl = `/api/v1/favicon?url=${encodeURIComponent(cleanUrl)}${verSuffix}`;
+
+      // Class 2 (Direct): Explicitly marked 'direct' OR recently detected as unreachable by server (e.g. mTLS).
+      // Load straight from the visitor's browser (attaches Win11 mTLS cert silently, bypasses CORS, zero 404 wait).
+      const preferDirect = iconType === 'direct' || (iconType === 'auto' && cacheVersion === 0 && isOriginDirect(cleanUrl));
+
+      if (preferDirect) {
+        list.push(...directProbes);
+        if (iconType !== 'direct') {
+          list.push(serverProxyUrl);
+        }
+      } else {
+        // Class 1 (Server-managed): Backend HTML <link rel="icon"> cache (refreshed weekly automatically).
+        list.push(serverProxyUrl);
+        list.push(...directProbes);
       }
 
       // Public third-party icon aggregators only support standard 80/443 public domains.
       // Intentionally omit icon.horse because it returns HTTP 200 synthetic gray letter squares on misses.
-      if (host && !hasCustomPort) {
+      if (host && !hasCustomPort && iconType !== 'direct') {
         list.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
         list.push(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`);
       }
@@ -128,6 +148,10 @@ export function SiteIcon({
   const swatch = MONOGRAM_SWATCHES[hashCode(title + url) % MONOGRAM_SWATCHES.length];
 
   const advanceTier = () => {
+    if (iconType === 'auto' && currentSrc && currentSrc.startsWith('/api/v1/favicon?')) {
+      // Remember that server couldn't fetch this origin (e.g. mTLS / intranet) so F5 loads direct immediately.
+      markOriginDirect(url);
+    }
     setImgLoaded(false);
     setTierIdx((prev) => prev + 1);
   };

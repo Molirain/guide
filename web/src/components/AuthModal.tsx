@@ -5,6 +5,7 @@ import { useAppStore } from '@/store/useAppStore';
 export function AuthModal() {
   const open = useAppStore((s) => s.authModalOpen);
   const setOpen = useAppStore((s) => s.setAuthModalOpen);
+  const authStatus = useAppStore((s) => s.authStatus);
   const loginAdmin = useAppStore((s) => s.loginAdmin);
 
   const [password, setPassword] = useState('');
@@ -51,7 +52,9 @@ export function AuthModal() {
                 管理员鉴权解锁
               </h2>
               <p className="text-[11px]" style={{ color: 'var(--fg-text-muted)' }}>
-                输入服务端配置的 ADMIN_PASSWORD
+                {authStatus.private_mode
+                  ? '站点已开启私密模式，请先输入 ADMIN_PASSWORD 登录'
+                  : '输入服务端配置的 ADMIN_PASSWORD'}
               </p>
             </div>
           </div>

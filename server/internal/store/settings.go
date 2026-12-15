@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -113,9 +114,16 @@ func (s *Store) ImportAll(ctx context.Context, bundle model.ExportBundle) error 
 		}
 		if bundle.Bookmarks[i].Type != "folder" {
 			bundle.Bookmarks[i].Type = "link"
+			if !isSafeBookmarkURL(bundle.Bookmarks[i].URL) {
+				return fmt.Errorf("%w: unsafe bookmark url %q in import bundle", ErrInvalid, bundle.Bookmarks[i].URL)
+			}
 		}
 		if bundle.Bookmarks[i].IconType == "" {
 			bundle.Bookmarks[i].IconType = "auto"
+		}
+		if !isSafeIconValue(bundle.Bookmarks[i].IconType, bundle.Bookmarks[i].IconValue) {
+			bundle.Bookmarks[i].IconType = "auto"
+			bundle.Bookmarks[i].IconValue = ""
 		}
 		if bundle.Bookmarks[i].CreatedAt == 0 {
 			bundle.Bookmarks[i].CreatedAt = now
@@ -255,9 +263,28 @@ func normalizeConfig(cfg model.AppConfig) model.AppConfig {
 	}
 	if len(cfg.Search.Engines) == 0 {
 		cfg.Search.Engines = def.Search.Engines
+	} else {
+		safeEngines := make([]model.SearchEngine, 0, len(cfg.Search.Engines))
+		for _, eng := range cfg.Search.Engines {
+			if isSafeBookmarkURL(strings.ReplaceAll(eng.URLTemplate, "%s", "test")) {
+				safeEngines = append(safeEngines, eng)
+			}
+		}
+		if len(safeEngines) == 0 {
+			safeEngines = def.Search.Engines
+		}
+		cfg.Search.Engines = safeEngines
 	}
 	if cfg.Search.Bangs == nil {
 		cfg.Search.Bangs = def.Search.Bangs
+	} else {
+		safeBangs := make([]model.SearchBang, 0, len(cfg.Search.Bangs))
+		for _, bang := range cfg.Search.Bangs {
+			if isSafeBookmarkURL(strings.ReplaceAll(bang.URLTemplate, "%s", "test")) {
+				safeBangs = append(safeBangs, bang)
+			}
+		}
+		cfg.Search.Bangs = safeBangs
 	}
 	if cfg.Weather.Unit != "F" {
 		cfg.Weather.Unit = "C"
@@ -271,5 +298,60 @@ func normalizeConfig(cfg model.AppConfig) model.AppConfig {
 	if cfg.Widgets.PomodoroLongBreak <= 0 || cfg.Widgets.PomodoroLongBreak > 90 {
 		cfg.Widgets.PomodoroLongBreak = def.Widgets.PomodoroLongBreak
 	}
+	cfg.FaviconAllowHosts = normalizeHostAllowlist(cfg.FaviconAllowHosts)
 	return cfg
+}
+
+func normalizeHostAllowlist(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, raw := range in {
+		entry := cleanAllowHostPattern(raw)
+		if entry == "" {
+			continue
+		}
+		if _, dup := seen[entry]; dup {
+			continue
+		}
+		seen[entry] = struct{}{}
+		out = append(out, entry)
+		if len(out) >= 50 {
+			break
+		}
+	}
+	return out
+}
+
+func cleanAllowHostPattern(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	// Allow users to paste a full URL (e.g. https://vault.svc.molirain.com:8443/) and extract host cleanly.
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = strings.ToLower(u.Hostname())
+		}
+	} else {
+		if slash := strings.IndexByte(s, '/'); slash >= 0 {
+			s = s[:slash]
+		}
+		if colon := strings.IndexByte(s, ':'); colon >= 0 {
+			s = s[:colon]
+		}
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || s == "*" || s == "*." || len(s) > 253 {
+		return ""
+	}
+	check := strings.TrimPrefix(s, "*.")
+	if check == "" || strings.HasPrefix(check, ".") || strings.HasSuffix(check, ".") || strings.Contains(check, "..") {
+		return ""
+	}
+	for _, ch := range check {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-') {
+			return ""
+		}
+	}
+	return s
 }

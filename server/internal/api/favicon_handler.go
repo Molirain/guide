@@ -41,7 +41,11 @@ func (h *FaviconHandler) Get(c *gin.Context) {
 	sum := sha256.Sum256(res.Data)
 	etag := `"fav-` + hex.EncodeToString(sum[:10]) + `"`
 	c.Header("ETag", etag)
-	c.Header("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+	// Always revalidate via ETag (0-byte 304 when unchanged) while Service Worker serves instantly from local disk.
+	// Sandbox CSP prevents untrusted image/svg+xml favicons from executing scripts if opened directly.
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+	c.Header("X-Content-Type-Options", "nosniff")
 	if matchesETag(c.GetHeader("If-None-Match"), etag) {
 		c.Status(http.StatusNotModified)
 		return
@@ -81,6 +85,15 @@ func (h *FaviconHandler) Refresh(c *gin.Context) {
 		"content_type": res.ContentType,
 		"size_bytes":   len(res.Data),
 	})
+}
+
+// PurgeCache deletes all cached favicons on disk so polluted or stale icons can be cleanly re-fetched.
+func (h *FaviconHandler) PurgeCache(c *gin.Context) {
+	if err := h.favicon.PurgeAll(); err != nil {
+		fail(c, http.StatusInternalServerError, "failed to purge favicon cache: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"cleared": true})
 }
 
 // CheckMissing returns which bookmark URLs do not yet have a locally cached favicon on disk.

@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -657,6 +658,25 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 		t.Fatalf("expected old client cache to be purged on refresh, got %d", afterPurgeRec.Code)
 	}
 
+	// DELETE /api/v1/favicon/cache purges all cached icons cleanly.
+	purgeAllRec, _ := doJSON(t, env.router, http.MethodDelete, "/api/v1/favicon/cache", nil, nil)
+	if purgeAllRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on DELETE /api/v1/favicon/cache, got %d %s", purgeAllRec.Code, purgeAllRec.Body.String())
+	}
+	chkAfterPurgeRec, chkAfterPurgeEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/check", map[string]any{
+		"urls": []string{"https://good.example.com"},
+	}, nil)
+	if chkAfterPurgeRec.Code != http.StatusOK {
+		t.Fatalf("favicon check after purge failed: %d", chkAfterPurgeRec.Code)
+	}
+	var chkAfter struct {
+		MissingURLs []string `json:"missing_urls"`
+	}
+	_ = json.Unmarshal(chkAfterPurgeEnv.Data, &chkAfter)
+	if len(chkAfter.MissingURLs) != 1 {
+		t.Fatalf("expected good.example.com to be uncached after purge-all, got %+v", chkAfter.MissingURLs)
+	}
+
 	// Reject HTML payload disguised as favicon upload.
 	badFavRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/cache", map[string]any{
 		"url":      "https://bad.example.com",
@@ -1003,5 +1023,151 @@ func TestBootstrapETagRevisionAndWSDataSync(t *testing.T) {
 	_ = json.Unmarshal(env2.Data, &boot2)
 	if boot2.Revision != syncMsg.Revision {
 		t.Fatalf("expected bootstrap revision %d to match WS data_sync %d", boot2.Revision, syncMsg.Revision)
+	}
+}
+
+func TestSecurityHardeningAndGzipAPI(t *testing.T) {
+	// 1. Wildcard CORS must NOT reflect arbitrary Origin with Allow-Credentials: true.
+	env := setupTestEnv(t, "strong-secret-pass")
+	evilReq := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	evilReq.Header.Set("Origin", "https://evil.example.com")
+	evilRec := httptest.NewRecorder()
+	env.router.ServeHTTP(evilRec, evilReq)
+	if evilRec.Header().Get("Access-Control-Allow-Credentials") == "true" {
+		t.Fatalf("wildcard CORS must never grant Allow-Credentials to arbitrary Origin")
+	}
+	if evilRec.Header().Get("X-Content-Type-Options") != "nosniff" || evilRec.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("missing baseline security headers: %+v", evilRec.Header())
+	}
+
+	// 2. Reject cross-origin WebSocket connection to /api/v1/ws/telemetry.
+	wsEvilReq := httptest.NewRequest(http.MethodGet, "/api/v1/ws/telemetry", nil)
+	wsEvilReq.Host = "guide.example.com"
+	wsEvilReq.Header.Set("Origin", "https://evil.example.com")
+	wsEvilRec := httptest.NewRecorder()
+	env.router.ServeHTTP(wsEvilRec, wsEvilReq)
+	if wsEvilRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin WS, got %d", wsEvilRec.Code)
+	}
+
+	// 3. Login works, logout revokes the issued token immediately, and >10 failures trigger 429 rate-limit.
+	loginRec, loginEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"password": "strong-secret-pass",
+	}, nil)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	var loginData struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginEnv.Data, &loginData)
+	authHeaders := map[string]string{"Authorization": "Bearer " + loginData.Token}
+
+	// Reject javascript: XSS bookmark URL.
+	xssRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/bookmarks", map[string]any{
+		"type":  "link",
+		"title": "Bad",
+		"url":   "javascript:alert(1)",
+	}, authHeaders)
+	if xssRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting javascript: bookmark URL, got %d", xssRec.Code)
+	}
+
+	// Logout revokes token -> reusing it must return 401.
+	logoutRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/auth/logout", nil, authHeaders)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d", logoutRec.Code)
+	}
+	afterLogoutRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/todos", map[string]any{
+		"type": "todo", "content": "should fail",
+	}, authHeaders)
+	if afterLogoutRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected revoked token to fail with 401 after logout, got %d", afterLogoutRec.Code)
+	}
+
+	// Trigger login rate limit (>10 failed attempts from same IP -> 429).
+	for i := 0; i < 10; i++ {
+		r, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/auth/login", map[string]any{"password": "wrong"}, nil)
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on wrong attempt %d, got %d", i+1, r.Code)
+		}
+	}
+	rlRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/auth/login", map[string]any{"password": "wrong"}, nil)
+	if rlRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 10 failed login attempts, got %d", rlRec.Code)
+	}
+
+	// 4. API Gzip middleware compresses large JSON payloads (e.g. /api/v1/bootstrap) cleanly.
+	envOpen := setupTestEnv(t, "")
+	gzReq := httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil)
+	gzReq.Header.Set("Accept-Encoding", "gzip")
+	gzRec := httptest.NewRecorder()
+	envOpen.router.ServeHTTP(gzRec, gzReq)
+	if gzRec.Code != http.StatusOK || gzRec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzipped /api/v1/bootstrap response, got status=%d encoding=%q", gzRec.Code, gzRec.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gzRec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("decompress api gzip: %v", err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || !strings.Contains(string(decoded), `"revision"`) {
+		t.Fatalf("unexpected decoded bootstrap JSON: err=%v", err)
+	}
+
+	// 5. PRIVATE_MODE blocks unauthenticated read endpoints and hides private data in /bootstrap.
+	gin.SetMode(gin.TestMode)
+	privDir := t.TempDir()
+	privCfg := &config.Config{
+		Host: "127.0.0.1", Port: "0", DataDir: privDir,
+		AdminPassword: "priv-password", PrivateMode: true,
+		CORSOrigins: []string{"https://guide.example.com"}, MaxUploadMB: 5, GinMode: gin.TestMode,
+	}
+	privStore, err := store.Open(privCfg.DBPath())
+	if err != nil {
+		t.Fatalf("open priv store: %v", err)
+	}
+	defer func() { _ = privStore.Close() }()
+	privAuth, _ := auth.NewManager(privCfg.AdminPassword, "", privDir)
+	privHub := telemetry.NewHub()
+	privRouter := api.NewRouter(api.Dependencies{
+		Config: privCfg, Store: privStore, Auth: privAuth,
+		Bing: service.NewBingService(privCfg.CacheDir()),
+		Favicon: service.NewFaviconService(privCfg.IconsDir()),
+		Telemetry: privHub,
+	})
+
+	bmPrivRec, _ := doJSON(t, privRouter, http.MethodGet, "/api/v1/bookmarks", nil, nil)
+	if bmPrivRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /bookmarks in PRIVATE_MODE, got %d", bmPrivRec.Code)
+	}
+	bootPrivRec, bootPrivEnv := doJSON(t, privRouter, http.MethodGet, "/api/v1/bootstrap", nil, nil)
+	if bootPrivRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 login shell on /bootstrap in PRIVATE_MODE, got %d", bootPrivRec.Code)
+	}
+	var bootPriv struct {
+		Bookmarks  []model.Bookmark `json:"bookmarks"`
+		AuthStatus struct {
+			PrivateMode   bool `json:"private_mode"`
+			Authenticated bool `json:"authenticated"`
+		} `json:"auth_status"`
+	}
+	_ = json.Unmarshal(bootPrivEnv.Data, &bootPriv)
+	if !bootPriv.AuthStatus.PrivateMode || bootPriv.AuthStatus.Authenticated || len(bootPriv.Bookmarks) != 0 {
+		t.Fatalf("expected locked private bootstrap payload with 0 bookmarks, got %+v", bootPriv)
+	}
+
+	// 6. Dynamic favicon_allow_hosts saved via PUT /api/v1/config normalizes URLs & hot-updates FaviconService.
+	cfgUpdate := model.DefaultAppConfig()
+	cfgUpdate.FaviconAllowHosts = []string{"https://Vault.SVC.Molirain.com:8443/", "*.internal.test", "bad host!!", "*"}
+	cfgRec, cfgEnv := doJSON(t, envOpen.router, http.MethodPut, "/api/v1/config", cfgUpdate, nil)
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("update config allowlist failed: %d %s", cfgRec.Code, cfgRec.Body.String())
+	}
+	var savedCfg model.AppConfig
+	_ = json.Unmarshal(cfgEnv.Data, &savedCfg)
+	if len(savedCfg.FaviconAllowHosts) != 2 || savedCfg.FaviconAllowHosts[0] != "vault.svc.molirain.com" || savedCfg.FaviconAllowHosts[1] != "*.internal.test" {
+		t.Fatalf("unexpected normalized favicon_allow_hosts: %+v", savedCfg.FaviconAllowHosts)
 	}
 }

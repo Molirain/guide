@@ -17,6 +17,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { FolderOutput, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { SiteIcon } from '@/components/SiteIcon';
+import { BookmarkTitleLabel } from '@/components/BookmarkTitleLabel';
+import { safeOpenUrl } from '@/lib/urlSafety';
 import type { Bookmark, BookmarkReorderItem } from '@/types';
 
 interface FolderChildTileProps {
@@ -29,6 +31,7 @@ function FolderChildTile({ item, onEdit, onMoveOut }: FolderChildTileProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
   });
+  const [hovered, setHovered] = useState(false);
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -42,16 +45,20 @@ function FolderChildTile({ item, onEdit, onMoveOut }: FolderChildTileProps) {
       style={style}
       {...attributes}
       {...listeners}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={() => setHovered(false)}
       className="group relative flex flex-col items-center gap-2 p-1.5 select-none touch-none"
     >
       <div
         role="button"
         tabIndex={0}
-        onClick={() => window.open(item.url, '_blank', 'noopener,noreferrer')}
+        onClick={() => safeOpenUrl(item.url, true)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            window.open(item.url, '_blank', 'noopener,noreferrer');
+            safeOpenUrl(item.url, true);
           }
         }}
         className="fg-glass-nested relative w-20 h-20 rounded-2xl flex items-center justify-center cursor-pointer hover:scale-[1.03] transition-transform"
@@ -106,12 +113,13 @@ function FolderChildTile({ item, onEdit, onMoveOut }: FolderChildTileProps) {
         </div>
       </div>
 
-      <span
+      <BookmarkTitleLabel
+        title={item.title}
+        active={hovered}
+        disabled={isDragging}
         className="text-[13px] font-medium text-center max-w-[96px] truncate"
         style={{ color: 'var(--fg-text-primary)' }}
-      >
-        {item.title}
-      </span>
+      />
     </div>
   );
 }

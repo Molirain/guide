@@ -2,13 +2,14 @@ package model
 
 // AppConfig represents global appearance and feature settings stored as JSON in the settings table.
 type AppConfig struct {
-	SiteTitle string          `json:"site_title"`
-	Theme     string          `json:"theme"` // "light" | "dark" | "system"
-	Wallpaper WallpaperConfig `json:"wallpaper"`
-	Card      CardConfig      `json:"card"`
-	Search    SearchConfig    `json:"search"`
-	Weather   WeatherConfig   `json:"weather"`
-	Widgets   WidgetsConfig   `json:"widgets"`
+	SiteTitle         string          `json:"site_title"`
+	Theme             string          `json:"theme"` // "light" | "dark" | "system"
+	Wallpaper         WallpaperConfig `json:"wallpaper"`
+	Card              CardConfig      `json:"card"`
+	Search            SearchConfig    `json:"search"`
+	Weather           WeatherConfig   `json:"weather"`
+	Widgets           WidgetsConfig   `json:"widgets"`
+	FaviconAllowHosts []string        `json:"favicon_allow_hosts"`
 }
 
 type WallpaperConfig struct {
@@ -131,6 +132,7 @@ func DefaultAppConfig() AppConfig {
 			ShowTelemetry:      true,
 			ShowCountdown:      true,
 		},
+		FaviconAllowHosts: []string{},
 	}
 }
 
