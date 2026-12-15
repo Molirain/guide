@@ -56,19 +56,21 @@ func TestRegisterStaticFSCacheHeadersAndETag(t *testing.T) {
 		t.Fatalf("expected 304 on matching asset ETag, got %d", asset304Rec.Code)
 	}
 
-	// 3. Root / returns index.html with no-cache + ETag -> 304
-	rootRec := httptest.NewRecorder()
-	r.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rootRec.Code != http.StatusOK || rootRec.Header().Get("Cache-Control") != "no-cache" {
-		t.Fatalf("unexpected root response: status=%d cc=%q", rootRec.Code, rootRec.Header().Get("Cache-Control"))
-	}
-	rootETag := rootRec.Header().Get("ETag")
-	root304Req := httptest.NewRequest(http.MethodGet, "/", nil)
-	root304Req.Header.Set("If-None-Match", rootETag)
-	root304Rec := httptest.NewRecorder()
-	r.ServeHTTP(root304Rec, root304Req)
-	if root304Rec.Code != http.StatusNotModified {
-		t.Fatalf("expected 304 on matching root ETag, got %d", root304Rec.Code)
+	// 3. Root / and /index.html both return 200 (NEVER 301 redirect!) with no-cache + ETag -> 304
+	for _, p := range []string{"/", "/index.html"} {
+		rootRec := httptest.NewRecorder()
+		r.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rootRec.Code != http.StatusOK || rootRec.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatalf("unexpected response for %s: status=%d cc=%q", p, rootRec.Code, rootRec.Header().Get("Cache-Control"))
+		}
+		rootETag := rootRec.Header().Get("ETag")
+		root304Req := httptest.NewRequest(http.MethodGet, p, nil)
+		root304Req.Header.Set("If-None-Match", rootETag)
+		root304Rec := httptest.NewRecorder()
+		r.ServeHTTP(root304Rec, root304Req)
+		if root304Rec.Code != http.StatusNotModified {
+			t.Fatalf("expected 304 on matching ETag for %s, got %d", p, root304Rec.Code)
+		}
 	}
 
 	// 4. Missing asset returns 404 instead of SPA HTML fallback

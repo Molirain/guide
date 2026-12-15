@@ -20,7 +20,8 @@ function focusGuideServiceWorkerPlugin(): Plugin {
       const template = fs.readFileSync(templatePath, 'utf-8');
 
       const hash = crypto.createHash('sha256');
-      const precache = new Set<string>(['/index.html', '/favicon.svg', '/manifest.webmanifest']);
+      hash.update(template);
+      const precache = new Set<string>(['/', '/favicon.svg', '/manifest.webmanifest']);
 
       const fileNames = Object.keys(bundle).sort();
       for (const fileName of fileNames) {

@@ -48,7 +48,7 @@ func RegisterStaticFS(r *gin.Engine, distFS fs.FS) {
 		}
 
 		cleanPath := strings.TrimPrefix(path.Clean(reqPath), "/")
-		if cleanPath == "" || cleanPath == "." {
+		if cleanPath == "" || cleanPath == "." || cleanPath == "index.html" {
 			serveIndex(c, distFS, etags["index.html"])
 			return
 		}

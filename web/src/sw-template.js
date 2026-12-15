@@ -38,16 +38,32 @@ async function notifyClients(message) {
   }
 }
 
+/**
+ * Strips the `redirected` flag from a Response before caching or serving to a navigation request.
+ * Browsers reject navigation responses with `redirected === true` (ERR_FAILED) when redirect mode is manual.
+ */
+async function sanitizeNavigationResponse(resp) {
+  if (!resp || !resp.redirected) return resp;
+  const body = await resp.clone().arrayBuffer();
+  const headers = new Headers(resp.headers);
+  return new Response(body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers,
+  });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(SHELL_CACHE);
       await Promise.allSettled(
         PRECACHE_URLS.map(async (url) => {
-          const req = new Request(url, { cache: 'reload' });
+          const req = new Request(url, { cache: 'reload', credentials: 'same-origin' });
           const resp = await fetch(req);
           if (resp.ok) {
-            await cache.put(url, resp);
+            const clean = await sanitizeNavigationResponse(resp);
+            await cache.put(url, clean);
           }
         }),
       );
@@ -131,32 +147,38 @@ function isGoogleFontHost(url) {
 }
 
 async function handleNavigation(request, event) {
-  const cache = await caches.open(SHELL_CACHE);
-  const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+  try {
+    const cache = await caches.open(SHELL_CACHE);
+    const rawCached = (await cache.match('/')) || (await cache.match('/index.html'));
+    const cached = rawCached && !rawCached.redirected ? rawCached : null;
 
-  const revalidate = (async () => {
-    try {
-      const fresh = await fetch(new Request('/index.html', { cache: 'no-cache', credentials: 'same-origin' }));
-      if (!fresh || !fresh.ok) return null;
-      const oldEtag = cached ? cached.headers.get('ETag') : null;
-      const newEtag = fresh.headers.get('ETag');
-      await cache.put('/index.html', fresh.clone());
-      if (cached && oldEtag && newEtag && oldEtag !== newEtag) {
-        await notifyClients({ type: 'FG_APP_UPDATED', buildId: BUILD_ID });
+    const revalidate = (async () => {
+      try {
+        const freshRaw = await fetch(new Request('/', { cache: 'no-cache', credentials: 'same-origin' }));
+        if (!freshRaw || !freshRaw.ok) return null;
+        const fresh = await sanitizeNavigationResponse(freshRaw);
+        const oldEtag = cached ? cached.headers.get('ETag') : null;
+        const newEtag = fresh.headers.get('ETag');
+        await cache.put('/', fresh.clone());
+        if (cached && oldEtag && newEtag && oldEtag !== newEtag) {
+          await notifyClients({ type: 'FG_APP_UPDATED', buildId: BUILD_ID });
+        }
+        return fresh;
+      } catch {
+        return null;
       }
-      return fresh;
-    } catch {
-      return null;
+    })();
+
+    if (cached) {
+      event.waitUntil(revalidate);
+      return cached;
     }
-  })();
 
-  if (cached) {
-    event.waitUntil(revalidate);
-    return cached;
+    const networkResp = await revalidate;
+    if (networkResp) return networkResp;
+  } catch {
+    // Fall back directly to network so SW can never block page navigation.
   }
-
-  const networkResp = await revalidate;
-  if (networkResp) return networkResp;
   return fetch(request);
 }
 
