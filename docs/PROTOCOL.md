@@ -50,7 +50,7 @@
 | 计划面板 | `GET/POST /plans`、`PUT/DELETE /plans/:id`、`DELETE /plans/completed` | 支持 `category`（`exam`/`homework`/`task`/`event`）、`priority`（`urgent`/`high`/`medium`/`low`）、可选 `due_date`/`due_time` 与备注，按优先级与剩余时间自动排序 |
 | Bing 壁纸 | `GET /bing/wallpapers` | 代理最近 8 天中文区 Bing 每日壁纸（内存 + 磁盘 6h 缓存） |
 | 本地壁纸 | `GET /wallpapers`、`POST /wallpapers/upload`、`DELETE /wallpapers/:id` | 限制大小与真实图片 MIME，静态访问路径 `/uploads/wallpapers/:filename` |
-| 图标代理 | `GET /favicon?url=...` | 解析 `<link rel="icon">` / `/favicon.ico`，缓存至 `data/icons/`；失败返回 `404` |
+| 图标缓存 | `GET /favicon?url=...`、`POST /favicon/check`、`POST /favicon/cache`、`DELETE /favicon/cache` | 纯本地 `data/icons/` 磁盘缓存（服务端零外网抓取），由配套浏览器扩展同步上传并通过 WebSocket 实时广播 `favicon_updated` |
 | 节点管理 | `GET/POST /nodes`、`PUT/DELETE /nodes/:id` | 创建自动生成 32-byte 随机上报 Token |
 
 ---

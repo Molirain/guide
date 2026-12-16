@@ -11,7 +11,6 @@ import { Toast } from '@/components/Toast';
 import { useTelemetrySocket } from '@/hooks/useTelemetrySocket';
 import { useGlobalHotkeys } from '@/hooks/useGlobalHotkeys';
 import { applyAppearanceConfig, attachSystemThemeListener } from '@/lib/appearance';
-import { syncMissingFavicons } from '@/lib/faviconSync';
 import { registerFocusGuideSW } from '@/lib/swRegister';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -36,8 +35,6 @@ const AuthModal = lazy(() =>
 export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const config = useAppStore((s) => s.config);
-  const bookmarks = useAppStore((s) => s.bookmarks);
-  const authStatus = useAppStore((s) => s.authStatus);
   const zenMode = useAppStore((s) => s.zenMode);
   const openFolderId = useAppStore((s) => s.openFolderId);
   const telemetryModalOpen = useAppStore((s) => s.telemetryModalOpen);
@@ -81,16 +78,6 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [hydrateFromServer, setAppUpdateAvailable]);
-
-  // Silently heal missing server favicon caches (e.g. sites blocked from server) after server scrape settles.
-  useEffect(() => {
-    const canWrite = !authStatus.auth_required || authStatus.authenticated;
-    if (!canWrite || bookmarks.length === 0) return;
-    const timer = window.setTimeout(() => {
-      void syncMissingFavicons(bookmarks, canWrite);
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [bookmarks, authStatus.auth_required, authStatus.authenticated]);
 
   useTelemetrySocket();
   useGlobalHotkeys(searchInputRef);

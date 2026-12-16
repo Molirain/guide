@@ -762,6 +762,27 @@ func (h *Hub) BroadcastDataSync(revision int64, scope string) {
 	h.broadcastRaw(payload)
 }
 
+// BroadcastFaviconUpdated notifies open browser tabs immediately when the browser extension
+// uploads or purges a cached icon so bookmark tiles update live without reloading.
+func (h *Hub) BroadcastFaviconUpdated(origin string) {
+	h.mu.RLock()
+	subCount := len(h.subscribers)
+	h.mu.RUnlock()
+	if subCount == 0 {
+		return
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"type":      "favicon_updated",
+		"origin":    origin,
+		"timestamp": time.Now().Unix(),
+	})
+	if err != nil {
+		return
+	}
+	h.broadcastRaw(payload)
+}
+
 func (h *Hub) broadcastRaw(payload []byte) {
 	h.mu.RLock()
 	for sub := range h.subscribers {

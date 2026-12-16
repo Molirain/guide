@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FocusGuide Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="popup-root">
+      <!-- Top Bar -->
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon-32.png" alt="FocusGuide" />
+          <span class="brand-title">FocusGuide</span>
+        </div>
+        <div class="pill" id="conn-pill">
+          <span class="dot" id="conn-dot"></span>
+          <span id="conn-text">检测中…</span>
+        </div>
+      </header>
+
+      <!-- Global Toast / Status -->
+      <div id="global-msg" class="status-msg" hidden></div>
+
+      <!-- 1. Quick Bookmark Current Tab -->
+      <section class="card" id="bookmark-card">
+        <div class="card-title">
+          <span>收藏当前标签页</span>
+          <button type="button" id="open-home-btn" class="link-btn" hidden>打开起始页 ↗</button>
+        </div>
+
+        <div class="page-preview" id="tab-preview">
+          <img id="tab-favicon" src="icons/icon-32.png" alt="" />
+          <div class="page-preview-meta">
+            <input id="bm-title" type="text" class="input" placeholder="书签名称" />
+          </div>
+        </div>
+        <div id="tab-url-text" class="page-preview-url mono">--</div>
+
+        <div class="row">
+          <select id="bm-folder" class="select" aria-label="所属分组">
+            <option value="">桌面根目录</option>
+          </select>
+          <button type="button" id="bm-save-btn" class="btn btn-primary" style="flex: 0 0 auto; min-width: 96px">
+            一键收藏
+          </button>
+        </div>
+      </section>
+
+      <!-- 2. Native Favicon Sync -->
+      <section class="card">
+        <div class="card-title">
+          <span>浏览器原生图标同步</span>
+          <span class="mono" id="sync-stat-badge">--</span>
+        </div>
+
+        <div class="stat-line">
+          <span id="sync-summary">访问已收藏书签时自动刷新原站图标</span>
+        </div>
+
+        <div class="row">
+          <button type="button" id="sync-missing-btn" class="btn btn-primary">
+            从 Edge 同步缺失图标
+          </button>
+          <button type="button" id="sync-current-btn" class="btn" style="flex: 0 0 auto" title="立即强制上传当前页面图标">
+            更新当前页
+          </button>
+        </div>
+
+        <label class="toggle-row">
+          <span>访问书签时自动静默刷新图标</span>
+          <input id="opt-auto-sync" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>接管浏览器新标签页 (New Tab)</span>
+          <input id="opt-override-newtab" type="checkbox" checked />
+        </label>
+      </section>
+
+      <!-- 3. Server Connection Config -->
+      <section class="card">
+        <div class="card-title">
+          <span>服务端连接</span>
+          <button type="button" id="toggle-cfg-btn" class="link-btn">展开配置</button>
+        </div>
+
+        <div id="cfg-summary" class="page-preview-url mono">尚未配置服务器地址</div>
+
+        <div id="cfg-form" hidden style="display: flex; flex-direction: column; gap: 8px">
+          <div class="field">
+            <label for="cfg-url">FocusGuide 地址</label>
+            <input
+              id="cfg-url"
+              type="url"
+              class="input mono"
+              placeholder="https://guide.svc.molirain.com:8443"
+            />
+          </div>
+          <div class="field">
+            <label for="cfg-pwd">管理员密码（可选，已登录网页 Cookie 可留空）</label>
+            <input
+              id="cfg-pwd"
+              type="password"
+              class="input"
+              placeholder="输入密码以获取持久 Token"
+            />
+          </div>
+          <button type="button" id="cfg-save-btn" class="btn btn-primary">保存并测试连接</button>
+        </div>
+      </section>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

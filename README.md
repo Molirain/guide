@@ -5,7 +5,7 @@
 - **沉浸式壁纸与细腻毛玻璃**：遵循 [DESIGN.md](DESIGN.md) 设计规范，支持 Bing 每日壁纸轮换、历史壁纸加载与右键本地收藏、自定义壁纸上传、双图层交叉淡入、模糊度/暗度 60fps 实时调节、自定义浏览器标签页标题与深浅色/跟随系统主题。
 - **三层秒开与无感同步**：前端路由按需拆包 + 后端启动期预压缩静态 Gzip 与 JSON API Gzip + Service Worker 离线应用壳（持久化缓存壁纸/字体/图标）+ 聚合 `GET /api/v1/bootstrap`（`ETag / 304` 零字节协商）+ WebSocket `data_sync` 多端实时热同步。
 - **高效检索与快捷指令**：一键切换 Bing / Google、新标签页默认打开（`Alt+Enter` 当前页打开）、自定义 Bang 快捷前缀（默认内置 `g` / `b` / `gh` / `bili` / `zh`）、JSONP 搜索联想（Bing / 百度可切换）以及 `@ ` 站内书签模糊直达。
-- **书签、文件夹与两类智能图标**：支持每排列数/网格最大宽度/真实像素间距自定义、`@dnd-kit` 拖拽排序与拖入/合成文件夹、长名称悬停全名毛玻璃浮窗；图标自动分流——公开站点由服务端解析并每周后台静默刷新，自建 mTLS / 内网 / 被墙站点支持「浏览器直连」或浏览器代抓回传，并在设置面板支持一键重置图标缓存与热更新内网域名白名单。
+- **书签、文件夹与零噪声原生图标同步**：支持每排列数/网格最大宽度/真实像素间距自定义、`@dnd-kit` 拖拽排序与拖入/合成文件夹、长名称悬停全名毛玻璃浮窗；搭配内置 [`extension/`](extension/README.md) **Edge/Chrome 配套扩展**（接管新标签页、右键选分组收藏、访问书签自动采集浏览器原生图标并实时 WebSocket 热推送至所有标签页，原生支持 mTLS 与代理，服务端零外网抓图零私钥暴露；无图标站点自动渲染高对比度首字母）。
 - **日常与备考小组件**：右下角效率面板（时间戳防漂移番茄钟、待办清单与自动保存便签）、左下角对称修长**计划面板**（支持考试/作业/任务/日程分类、4 档优先级与具体时刻倒计时、按优先级与剩余时间自动排序、可滚动与一键最小化、专注模式自动淡隐）、顶部独立置顶倒计时、Open-Meteo 免费天气与城市定位。
 - **服务器监控 v2（Komari-like）**：纯 Go 无 CGO 单二进制后端 + 极简只读探针 `agent/`（无任何远程命令执行能力），支持 1 年 SQLite 降采样历史归档、地区矢量旗帜与官方 OS 图标、节点分组与拖拽排序、在线状态条、累计流量与带宽/负载详情折线图，以及探针端 mTLS 与证书零停机热重载。
 - **内置生产级安全加固**：严格限制通配符 CORS 凭证回显、SVG/上传资源 `CSP: sandbox` + `nosniff`、DNS 解析级防 SSRF、登录防爆破限流（10 次/5 分钟 `429`）与登出即时吊销 Token、WebSocket `Origin` 校验、前后端 URL 协议白名单、Gin 日志 Token 脱敏，以及可选 `PRIVATE_MODE=true` 全站私密模式。
@@ -20,6 +20,7 @@
 ├── DESIGN.md                      # 完整设计系统与 CSS 令牌规范
 ├── docs/PROTOCOL.md               # 前后端与探针统一 REST / WebSocket 协议
 ├── web/                           # Vite + React 19 + TypeScript + Tailwind CSS v4 + SW 离线应用壳
+├── extension/                     # 配套 Edge/Chrome Manifest V3 扩展（接管新标签页、右键收藏、原生图标同步）
 ├── server/                        # Go 1.23+ 后端（Gin + modernc.org/sqlite + coder/websocket + go:embed + Gzip）
 ├── agent/                         # 轻量级单文件服务器探针（gopsutil/v4 + WebSocket + mTLS 热重载，无 RCE）
 ├── data/                          # 运行时 SQLite、图标缓存、本地壁纸与 Bing 缓存（.gitignore 已忽略）
@@ -102,25 +103,20 @@ docker compose pull && docker compose up -d
 | `TRUSTED_PROXIES` | 私有网段与回环地址 | 受信任的反向代理 IP/CIDR（逗号分隔），用于解析 `X-Forwarded-For` 真实客户端 IP |
 | `MAX_UPLOAD_MB` | `15` | 自定义壁纸上传体积上限（MB） |
 | `TELEMETRY_RETENTION_DAYS` | `365` | 监控历史数据保留天数（默认 1 年，单节点约 1.1 MB/年） |
-| `FAVICON_CLIENT_CERT` | 空 | 可选：后端抓取 mTLS 自建站点图标时使用的客户端证书 PEM 路径（支持热重载） |
-| `FAVICON_CLIENT_KEY` | 空 | 可选：与 `FAVICON_CLIENT_CERT` 配对的私钥 PEM 路径 |
-| `FAVICON_CA_CERT` | 空 | 可选：自建站点使用私有 CA 签发服务端证书时的自定义 CA 路径 |
-| `FAVICON_ALLOW_HOSTS` | 空 | 可选：放行解析到内网 IP 的图标抓取域名白名单（如 `*.svc.example.com,nas.local`）；**也可直接在网页「设置 → 内网图标抓取白名单」中热编辑** |
 | `ENABLE_MOCK_NODES` | `false` | 开启 3 台模拟探针节点（生产环境建议保持 `false`） |
 | `GIN_MODE` | `debug`（容器内为 `release`） | 生产推荐 `release` |
 | `PUID` / `PGID` | `10001`（仅 Docker） | 容器启动自动修正 `/app/data` 归属后降权运行，无需宿主机手动 `chown` |
 
 ---
 
-## 3. 自建内网 / mTLS 网站图标配置建议
+## 3. 安装配套 Edge / Chrome 浏览器扩展（推荐）
 
-针对书签里包含的自建内网或 mTLS 站点（例如 `https://vault.svc.example.com:8443/`），FocusGuide 提供两种无痛方式：
+仓库内自带纯原生 Manifest V3 扩展 [`extension/`](extension/README.md)（每次打 Tag 发版也会自动打包 `focusguide-extension-*.zip` 到 GitHub Releases），一站式解决 **接管新标签页**、**右键选分组收藏** 与 **原站高清图标同步（原生兼容 mTLS 与代理，服务端零私钥、零外网抓图）**：
 
-1. **零配置方案（推荐单机/已配证书电脑）**：
-   编辑该书签时将图标模式选为 **「浏览器直连」**（或保持「自动获取」等待自动记忆），页面会绕过服务端代理、直接由当前浏览器自动携带 mTLS 客户端证书加载目标站图标。
-2. **服务端代抓永久缓存（适合多设备/未装证书手机也能看图标）**：
-   - 在 `docker-compose.yml` 只读挂载客户端证书并配置 `FAVICON_CLIENT_CERT` / `FAVICON_CLIENT_KEY`（自签服务端证书额外配置 `FAVICON_CA_CERT`）；
-   - 如果该自建域名在容器内通过 Split-DNS 解析到私有内网 IP，打开网页 **设置 → 内网图标抓取白名单** 添加 `*.svc.example.com`（支持直接粘贴完整网址自动提取域名），保存后无需重启容器即刻生效。
+1. 在 Edge 打开 `edge://extensions`（Chrome 打开 `chrome://extensions`），开启 **开发人员模式**。
+2. 点击 **加载解压缩的扩展**，选择本仓库的 `extension/` 目录（或解压后的 Release 扩展包）。
+3. 打开新标签页或点击工具栏扩展图标，填入你的 FocusGuide 地址（例如 `https://guide.svc.molirain.com:8443`）保存即可（同浏览器已登录 FocusGuide 网页时自动复用 Cookie，可不填密码）。
+4. 点击扩展弹窗里的 **「从 Edge 同步缺失图标」**，即可直接从浏览器原生收藏夹图标库一键补齐所有历史访问过的书签图标；之后每次访问书签网站都会自动静默刷新并经 WebSocket 实时热推送到已打开的 FocusGuide 标签页。
 
 ---
 

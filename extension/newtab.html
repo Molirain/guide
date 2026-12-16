@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>新标签页 · FocusGuide</title>
+    <link rel="stylesheet" href="popup.css" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .nt-shell {
+        width: 100%;
+        max-width: 440px;
+        margin: 24px;
+        padding: 28px;
+        border-radius: 24px;
+        background: var(--fg-surface);
+        border: 1px solid var(--fg-border);
+        box-shadow: var(--fg-shadow);
+        display: none;
+      }
+      .nt-shell.visible {
+        display: block;
+      }
+      .nt-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .nt-brand img {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+      }
+      .nt-brand h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 600;
+        color: var(--fg-text-strong);
+      }
+      .nt-desc {
+        margin: 0 0 18px;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--fg-text-muted);
+      }
+      .nt-actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      .nt-actions .btn {
+        flex: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="setup-card" class="nt-shell">
+      <div class="nt-brand">
+        <img src="icons/icon-48.png" alt="FocusGuide" />
+        <h1>FocusGuide Companion</h1>
+      </div>
+      <p id="setup-desc" class="nt-desc">
+        填写你的 FocusGuide 起始页地址，保存后每次新建标签页都将瞬间跳转至 FocusGuide，并在浏览书签时自动同步高清图标。
+      </p>
+
+      <div class="field">
+        <label for="nt-server-url">FocusGuide 地址</label>
+        <input
+          id="nt-server-url"
+          type="url"
+          class="input mono"
+          placeholder="https://guide.example.com:8443"
+          autocomplete="url"
+        />
+      </div>
+
+      <div class="field">
+        <label for="nt-password">管理员密码（可选，已登录网页 Cookie 可留空）</label>
+        <input
+          id="nt-password"
+          type="password"
+          class="input"
+          placeholder="留空则直接复用浏览器登录态"
+          autocomplete="current-password"
+        />
+      </div>
+
+      <div id="nt-msg" class="status-msg" hidden></div>
+
+      <div class="nt-actions">
+        <button id="nt-save-btn" type="button" class="btn btn-primary">保存并打开 FocusGuide</button>
+      </div>
+    </main>
+
+    <script src="newtab.js"></script>
+  </body>
+</html>

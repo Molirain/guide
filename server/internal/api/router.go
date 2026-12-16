@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	"focusguide/server/internal/auth"
 	"focusguide/server/internal/config"
-	"focusguide/server/internal/model"
 	"focusguide/server/internal/service"
 	"focusguide/server/internal/store"
 	"focusguide/server/internal/telemetry"
@@ -54,26 +52,20 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 	privateMode := deps.Config.PrivateMode && deps.Auth.Required()
 
-	onConfigSaved := func(saved model.AppConfig) {
-		if deps.Favicon != nil {
-			deps.Favicon.SetDynamicAllowedHosts(saved.FaviconAllowHosts)
-		}
-	}
-	if deps.Store != nil && deps.Favicon != nil {
-		if initialCfg, err := deps.Store.GetConfig(context.Background()); err == nil {
-			deps.Favicon.SetDynamicAllowedHosts(initialCfg.FaviconAllowHosts)
-		}
+	var onFaviconUpdated func(origin string)
+	if deps.Telemetry != nil {
+		onFaviconUpdated = deps.Telemetry.BroadcastFaviconUpdated
 	}
 
 	authH := NewAuthHandler(deps.Auth, deps.Config.PrivateMode)
 	bootstrapH := NewBootstrapHandler(deps.Store, deps.Auth, deps.Bing, deps.Config.PrivateMode)
-	configH := NewConfigHandler(deps.Store, onConfigSaved)
+	configH := NewConfigHandler(deps.Store, nil)
 	bookmarksH := NewBookmarksHandler(deps.Store)
 	todosH := NewTodosHandler(deps.Store)
 	countdownsH := NewCountdownsHandler(deps.Store)
 	plansH := NewPlansHandler(deps.Store)
 	wallpaperH := NewWallpaperHandler(deps.Store, deps.Bing, deps.Config.WallpapersDir(), deps.Config.MaxUploadMB)
-	faviconH := NewFaviconHandler(deps.Favicon)
+	faviconH := NewFaviconHandler(deps.Favicon, onFaviconUpdated)
 	nodesH := NewNodesHandler(deps.Store, deps.Telemetry, deps.Config.CORSOrigins)
 
 	if deps.Store != nil && deps.Telemetry != nil {
@@ -147,9 +139,8 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		v1.POST("/wallpapers/favorite-bing", adminGuard, wallpaperH.FavoriteBing)
 		v1.DELETE("/wallpapers/:id", adminGuard, wallpaperH.Delete)
 
-		// Favicon Fetch, Refresh, Purge, Missing Check & Browser-Assisted Disk Cache
+		// Favicon Local Cache (Synced passively by FocusGuide Companion Browser Extension)
 		v1.GET("/favicon", readGuard, faviconH.Get)
-		v1.POST("/favicon/refresh", adminGuard, faviconH.Refresh)
 		v1.DELETE("/favicon/cache", adminGuard, faviconH.PurgeCache)
 		v1.POST("/favicon/check", readGuard, faviconH.CheckMissing)
 		v1.POST("/favicon/cache", adminGuard, faviconH.CacheFromClient)

@@ -244,12 +244,7 @@ export const api = {
       method: 'DELETE',
     }),
 
-  // Favicons (server refresh, purge all, check missing/stale server cache + browser-assisted disk cache)
-  refreshFavicon: (url: string) =>
-    request<{ cached: boolean; source?: string; content_type?: string; size_bytes?: number }>('/favicon/refresh', {
-      method: 'POST',
-      body: JSON.stringify({ url }),
-    }),
+  // Favicons (local server cache synced passively by browser extension)
   clearFaviconCache: () =>
     request<{ cleared: boolean }>('/favicon/cache', {
       method: 'DELETE',
@@ -263,7 +258,7 @@ export const api = {
     const form = new FormData();
     form.append('url', url);
     form.append('file', blob, 'favicon');
-    return request<{ cached: boolean; content_type: string; size_bytes: number }>('/favicon/cache', {
+    return request<{ cached: boolean; origin: string; content_type: string; size_bytes: number }>('/favicon/cache', {
       method: 'POST',
       body: form,
     });

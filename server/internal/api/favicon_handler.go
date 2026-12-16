@@ -15,11 +15,15 @@ import (
 )
 
 type FaviconHandler struct {
-	favicon *service.FaviconService
+	favicon   *service.FaviconService
+	onUpdated func(origin string)
 }
 
-func NewFaviconHandler(fav *service.FaviconService) *FaviconHandler {
-	return &FaviconHandler{favicon: fav}
+func NewFaviconHandler(fav *service.FaviconService, onUpdated func(origin string)) *FaviconHandler {
+	return &FaviconHandler{
+		favicon:   fav,
+		onUpdated: onUpdated,
+	}
 }
 
 func (h *FaviconHandler) Get(c *gin.Context) {
@@ -53,45 +57,14 @@ func (h *FaviconHandler) Get(c *gin.Context) {
 	c.Data(http.StatusOK, res.ContentType, res.Data)
 }
 
-// Refresh purges any stale or poisoned disk cache for url's origin and triggers a fresh server-side fetch.
-func (h *FaviconHandler) Refresh(c *gin.Context) {
-	var req struct {
-		URL string `json:"url"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		fail(c, http.StatusBadRequest, "invalid refresh payload: "+err.Error())
-		return
-	}
-	targetURL := strings.TrimSpace(req.URL)
-	if targetURL == "" {
-		fail(c, http.StatusBadRequest, "url is required")
-		return
-	}
-	res, err := h.favicon.Refresh(c.Request.Context(), targetURL)
-	if err != nil {
-		if errors.Is(err, service.ErrInvalidFaviconURL) {
-			fail(c, http.StatusBadRequest, err.Error())
-			return
-		}
-		ok(c, gin.H{
-			"cached": false,
-			"source": "",
-		})
-		return
-	}
-	ok(c, gin.H{
-		"cached":       true,
-		"source":       res.Source,
-		"content_type": res.ContentType,
-		"size_bytes":   len(res.Data),
-	})
-}
-
-// PurgeCache deletes all cached favicons on disk so polluted or stale icons can be cleanly re-fetched.
+// PurgeCache deletes all cached favicons on disk and notifies connected tabs.
 func (h *FaviconHandler) PurgeCache(c *gin.Context) {
 	if err := h.favicon.PurgeAll(); err != nil {
 		fail(c, http.StatusInternalServerError, "failed to purge favicon cache: "+err.Error())
 		return
+	}
+	if h.onUpdated != nil {
+		h.onUpdated("*")
 	}
 	ok(c, gin.H{"cleared": true})
 }
@@ -177,8 +150,12 @@ func (h *FaviconHandler) CacheFromClient(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, "failed to store favicon cache")
 		return
 	}
+	if h.onUpdated != nil && res.Origin != "" {
+		h.onUpdated(res.Origin)
+	}
 	ok(c, gin.H{
 		"cached":       true,
+		"origin":       res.Origin,
 		"content_type": res.ContentType,
 		"size_bytes":   len(res.Data),
 		"source":       res.Source,

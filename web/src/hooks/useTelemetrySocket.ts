@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
+import {
+  bumpAllFaviconCacheVersions,
+  bumpFaviconCacheVersion,
+  clearAllFaviconHints,
+  clearOriginMissing,
+} from '@/lib/faviconSync';
 import { useAppStore } from '@/store/useAppStore';
-import type { DataSyncEvent, TelemetryBroadcast } from '@/types';
+import type { DataSyncEvent, FaviconUpdatedEvent, TelemetryBroadcast } from '@/types';
 
 /**
  * Maintains the persistent WebSocket channel to /api/v1/ws/telemetry:
@@ -77,7 +83,10 @@ export function useTelemetrySocket() {
       ws.onmessage = (event) => {
         if (disposed) return;
         try {
-          const parsed = JSON.parse(String(event.data)) as TelemetryBroadcast | DataSyncEvent;
+          const parsed = JSON.parse(String(event.data)) as
+            | TelemetryBroadcast
+            | DataSyncEvent
+            | FaviconUpdatedEvent;
           if (!parsed || typeof parsed !== 'object') return;
           if (parsed.type === 'telemetry_snapshot' && 'nodes' in parsed) {
             if (showTelemetryRef.current) {
@@ -87,6 +96,14 @@ export function useTelemetrySocket() {
             const localRev = useAppStore.getState().dataRevision;
             if (typeof parsed.revision === 'number' && parsed.revision > localRev) {
               triggerSilentSync();
+            }
+          } else if (parsed.type === 'favicon_updated' && 'origin' in parsed) {
+            if (parsed.origin === '*') {
+              clearAllFaviconHints();
+              bumpAllFaviconCacheVersions();
+            } else if (parsed.origin) {
+              clearOriginMissing(parsed.origin);
+              bumpFaviconCacheVersion(parsed.origin);
             }
           }
         } catch {

@@ -184,6 +184,7 @@ jobs:
           popd >/dev/null
 
           cp agent/focusguide-agent.service "${OUT_DIR}/focusguide-agent.service"
+          zip -r "${OUT_DIR}/focusguide-extension-${TAG}.zip" extension >/dev/null
 
           pushd "${OUT_DIR}" >/dev/null
           sha256sum focusguide-* > checksums.txt

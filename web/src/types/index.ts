@@ -210,6 +210,12 @@ export interface DataSyncEvent {
   timestamp: number;
 }
 
+export interface FaviconUpdatedEvent {
+  type: 'favicon_updated';
+  origin: string;
+  timestamp: number;
+}
+
 export interface MetricReport {
   cpu_usage: number;
   cpu_cores?: number;

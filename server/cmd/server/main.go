@@ -68,27 +68,7 @@ func main() {
 	}
 
 	bingSvc := service.NewBingService(cfg.CacheDir())
-	faviconSvc := service.NewFaviconService(cfg.IconsDir()).WithAllowedHosts(cfg.FaviconAllowHosts)
-	if err := faviconSvc.WithMTLS(cfg.FaviconClientCert, cfg.FaviconClientKey, cfg.FaviconCACert); err != nil {
-		log.Printf("warning: favicon mTLS disabled due to config error: %v", err)
-	} else if cfg.FaviconClientCert != "" {
-		log.Printf("favicon fetcher mTLS client certificate enabled")
-	}
-
-	// Periodically refresh server-managed bookmark icons older than 7 days in the background.
-	go faviconSvc.StartWeeklyRefresher(ctx, func(bgCtx context.Context) []string {
-		items, err := st.ListBookmarks(bgCtx)
-		if err != nil {
-			return nil
-		}
-		urls := make([]string, 0, len(items))
-		for _, b := range items {
-			if b.Type == "link" && (b.IconType == "" || b.IconType == "auto") && b.URL != "" {
-				urls = append(urls, b.URL)
-			}
-		}
-		return urls
-	})
+	faviconSvc := service.NewFaviconService(cfg.IconsDir())
 
 	router := api.NewRouter(api.Dependencies{
 		Config:    cfg,

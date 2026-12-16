@@ -3,14 +3,7 @@ import { Calendar, Pencil, Pin, Trash2, Upload, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { SiteIcon } from '@/components/SiteIcon';
 import { daysUntilDate } from '@/lib/format';
-import { ApiError, api } from '@/lib/api';
-import {
-  bumpFaviconCacheVersion,
-  clearOriginDirect,
-  clearResolvedIcon,
-  markOriginDirect,
-  syncSingleFavicon,
-} from '@/lib/faviconSync';
+import { bumpFaviconCacheVersion, clearOriginMissing } from '@/lib/faviconSync';
 import type { Countdown } from '@/types';
 
 export function BookmarkWidgetModal() {
@@ -35,7 +28,7 @@ export function BookmarkWidgetModal() {
   const [url, setUrl] = useState('');
   const [debouncedPreviewUrl, setDebouncedPreviewUrl] = useState('');
   const [title, setTitle] = useState('');
-  const [iconType, setIconType] = useState<'auto' | 'direct' | 'url' | 'upload'>('auto');
+  const [iconType, setIconType] = useState<'auto' | 'url' | 'upload'>('auto');
   const [iconValue, setIconValue] = useState('');
   const [parentId, setParentId] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
@@ -60,11 +53,7 @@ export function BookmarkWidgetModal() {
       setUrl(bm.url);
       setDebouncedPreviewUrl(bm.url);
       setTitle(bm.title);
-      setIconType(
-        bm.icon_type === 'direct' || bm.icon_type === 'url' || bm.icon_type === 'upload'
-          ? bm.icon_type
-          : 'auto',
-      );
+      setIconType(bm.icon_type === 'url' || bm.icon_type === 'upload' ? bm.icon_type : 'auto');
       setIconValue(bm.icon_value || '');
       setParentId(bm.parent_id);
     } else {
@@ -97,13 +86,13 @@ export function BookmarkWidgetModal() {
     if (normalizedUrl === debouncedPreviewUrl) return;
     const timer = window.setTimeout(() => {
       setDebouncedPreviewUrl(normalizedUrl);
-    }, 450);
+    }, 750);
     return () => window.clearTimeout(timer);
   }, [modal.open, normalizedUrl, debouncedPreviewUrl]);
 
   if (!modal.open) return null;
 
-  const handleAutoFillFromUrl = async () => {
+  const handleAutoFillFromUrl = () => {
     if (!normalizedUrl) return;
     try {
       const host = new URL(normalizedUrl).hostname.replace(/^www\./, '');
@@ -112,55 +101,10 @@ export function BookmarkWidgetModal() {
         setTitle(pretty.charAt(0).toUpperCase() + pretty.slice(1));
       }
       setDebouncedPreviewUrl(normalizedUrl);
-      if (iconType !== 'direct') {
-        setIconType('auto');
-      }
-
-      clearResolvedIcon(normalizedUrl);
-
-      if (iconType === 'direct') {
-        markOriginDirect(normalizedUrl);
-        bumpFaviconCacheVersion(normalizedUrl);
-        showToast('已刷新浏览器直连图标预览', 'info');
-        return;
-      }
-
-      // Step 1: Clear any direct-only hint, purge stale server cache, and let backend scrape HTML <link rel="icon">.
-      clearOriginDirect(normalizedUrl);
-      let serverCached = false;
-      let unauthorized = false;
-      try {
-        const res = await api.refreshFavicon(normalizedUrl);
-        serverCached = Boolean(res?.cached);
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          unauthorized = true;
-        }
-        serverCached = false;
-      }
-
-      // Always bump cache version so <SiteIcon /> + SW overwrite/evict canonical cache immediately.
+      setIconType('auto');
+      clearOriginMissing(normalizedUrl);
       bumpFaviconCacheVersion(normalizedUrl);
-
-      if (serverCached) {
-        showToast('已从目标网站重新拉取并缓存图标（每周自动更新）', 'success');
-        return;
-      }
-
-      if (unauthorized) {
-        showToast('当前为只读模式，已刷新本地预览；如需写入服务端缓存请先解锁管理员', 'info');
-        return;
-      }
-
-      // Step 2: Server cannot reach this site (e.g. blocked or mTLS) -> try visitor's browser network.
-      const synced = await syncSingleFavicon(normalizedUrl, true);
-      if (synced) {
-        showToast('已通过当前浏览器网络拉取并缓存图标到服务端', 'info');
-      } else {
-        markOriginDirect(normalizedUrl);
-        bumpFaviconCacheVersion(normalizedUrl);
-        showToast('已切换为浏览器直连加载（mTLS / 内网推荐）', 'info');
-      }
+      showToast('已刷新本地图标缓存预览（安装配套扩展访问该站后会自动同步图标）', 'info');
     } catch {
       showToast('请输入合法的网址', 'error');
     }
@@ -213,7 +157,7 @@ export function BookmarkWidgetModal() {
       title: cleanTitle,
       url: cleanUrl,
       icon_type: iconType,
-      icon_value: iconType === 'auto' || iconType === 'direct' ? '' : iconValue.trim(),
+      icon_value: iconType === 'auto' ? '' : iconValue.trim(),
       parent_id: parentId,
     };
 
@@ -222,9 +166,6 @@ export function BookmarkWidgetModal() {
       : await createBookmark(payload);
 
     if (res) {
-      if (iconType === 'auto') {
-        void syncSingleFavicon(cleanUrl, false);
-      }
       showToast(modal.editingBookmark ? '书签已更新' : '书签已添加', 'success');
       closeModal();
     }
@@ -346,14 +287,14 @@ export function BookmarkWidgetModal() {
                   />
                   <button
                     type="button"
-                    onClick={() => void handleAutoFillFromUrl()}
+                    onClick={handleAutoFillFromUrl}
                     className="absolute right-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer"
                     style={{
                       backgroundColor: 'var(--fg-primary-tint)',
                       color: 'var(--fg-primary)',
                     }}
                   >
-                    自动拉取
+                    刷新预览
                   </button>
                 </div>
               </div>
@@ -408,7 +349,7 @@ export function BookmarkWidgetModal() {
                   {/* Segmented Icon Source */}
                   <div className="flex-1 space-y-2 min-w-0">
                     <div
-                      className="grid grid-cols-4 p-0.5 rounded-lg text-[11px]"
+                      className="grid grid-cols-3 p-0.5 rounded-lg text-[11px]"
                       style={{
                         backgroundColor: 'var(--fg-glass-base-bg)',
                         border: '1px solid var(--fg-border-subtle)',
@@ -416,8 +357,7 @@ export function BookmarkWidgetModal() {
                     >
                       {(
                         [
-                          ['auto', '自动获取'],
-                          ['direct', '浏览器直连'],
+                          ['auto', '扩展同步'],
                           ['url', '图标 URL'],
                           ['upload', '上传图片'],
                         ] as const
@@ -480,13 +420,7 @@ export function BookmarkWidgetModal() {
 
                     {iconType === 'auto' && (
                       <p className="text-[11px] leading-relaxed m-0" style={{ color: 'var(--fg-text-muted)' }}>
-                        公开站点由服务端抓取并每周自动静默更新；境外/mTLS 站点自动切换浏览器网络加载。
-                      </p>
-                    )}
-
-                    {iconType === 'direct' && (
-                      <p className="text-[11px] leading-relaxed m-0" style={{ color: 'var(--fg-text-muted)' }}>
-                        绕过服务端代理，直接由当前浏览器加载目标站点图标（自动携带 mTLS 客户端证书，适合自建/内网服务）。
+                        由配套 Edge/Chrome 扩展在访问该网站时自动同步高清图标（原生支持 mTLS 与代理）；无图标站点自动渲染高对比度首字母。
                       </p>
                     )}
                   </div>

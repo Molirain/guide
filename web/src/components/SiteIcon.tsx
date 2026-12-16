@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   getFaviconCacheVersion,
-  getResolvedIcon,
-  isOriginDirect,
+  isOriginKnownMissing,
   isValidFetchableHost,
-  markOriginDirect,
-  rememberNoIcon,
-  rememberResolvedIcon,
+  markOriginMissing,
   subscribeFaviconCache,
 } from '@/lib/faviconSync';
 
@@ -19,7 +16,6 @@ interface SiteIconProps {
   className?: string;
 }
 
-// Theme-calibrated Nordic/alpine deterministic fallback swatches (high contrast in both light & dark modes)
 const MONOGRAM_SWATCH_COUNT = 8;
 
 function hashCode(str: string): number {
@@ -30,48 +26,75 @@ function hashCode(str: string): number {
   return Math.abs(h);
 }
 
-function parseUrlParts(rawUrl: string): { origin: string; host: string; hasCustomPort: boolean } {
+function parseUrlParts(rawUrl: string): { origin: string; host: string } {
   try {
     const trimmed = rawUrl.trim();
-    if (!trimmed) return { origin: '', host: '', hasCustomPort: false };
+    if (!trimmed) return { origin: '', host: '' };
     const normalized = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
     const u = new URL(normalized);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-      return { origin: '', host: '', hasCustomPort: false };
+      return { origin: '', host: '' };
     }
     if (!isValidFetchableHost(u.hostname)) {
-      return { origin: '', host: '', hasCustomPort: false };
+      return { origin: '', host: '' };
     }
-    const hasCustomPort = Boolean(u.port && u.port !== '80' && u.port !== '443');
     return {
       origin: `${u.protocol}//${u.host}`,
       host: u.hostname,
-      hasCustomPort,
     };
   } catch {
-    return { origin: '', host: '', hasCustomPort: false };
+    return { origin: '', host: '' };
   }
 }
 
-function isGoogleFallbackGlobe(src: string | null, w: number, h: number): boolean {
-  return Boolean(src && src.includes('google.com/s2/favicons') && w <= 16 && h <= 16);
-}
+let sharedInspectCanvas: HTMLCanvasElement | null = null;
 
-function appendUnique(list: string[], value: string) {
-  if (value && !list.includes(value)) {
-    list.push(value);
+/**
+ * Inspects same-origin loaded images (/api/v1/favicon and uploaded icons) on a 24x24 offscreen canvas:
+ * - 'blank': 100% transparent or uniform solid-white empty placeholder -> reject so monogram renders
+ * - 'white-only': monochrome white emblem on transparent canvas -> apply dark ink filter in Light Mode
+ */
+function inspectLoadedImage(img: HTMLImageElement): 'ok' | 'blank' | 'white-only' {
+  try {
+    if (typeof document === 'undefined') return 'ok';
+    if (!sharedInspectCanvas) {
+      sharedInspectCanvas = document.createElement('canvas');
+      sharedInspectCanvas.width = 24;
+      sharedInspectCanvas.height = 24;
+    }
+    const ctx = sharedInspectCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return 'ok';
+    ctx.clearRect(0, 0, 24, 24);
+    ctx.drawImage(img, 0, 0, 24, 24);
+    const pixels = ctx.getImageData(0, 0, 24, 24).data;
+    let visible = 0;
+    let transparent = 0;
+    let nonWhiteVisible = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const a = pixels[i + 3];
+      if (a >= 20) {
+        visible++;
+        if (pixels[i] < 238 || pixels[i + 1] < 238 || pixels[i + 2] < 238) {
+          nonWhiteVisible++;
+        }
+      } else {
+        transparent++;
+      }
+    }
+    if (visible <= 2) return 'blank';
+    if (transparent === 0 && nonWhiteVisible === 0) return 'blank';
+    if (transparent > 0 && nonWhiteVisible === 0) return 'white-only';
+    return 'ok';
+  } catch {
+    return 'ok';
   }
 }
 
 /**
- * Multi-tier zero-white-box icon component with persistent resolved-URL caching:
- * 1. Custom uploaded / URL icon
- * 2. Previously resolved winning icon URL (0ms instant hit across grid, folders, edit modal, and F5!)
- *    or 24h negative cache for icon-less origins (stops repeated 404 console spam)
- * 3. Class 1 (Server-managed): Backend /api/v1/favicon (HTML <link rel="icon">, refreshed weekly)
- * 4. Class 2 (Browser-direct): Direct origin <img> probes (preserves custom ports & Win11 mTLS certs)
- * 5. Public fallback aggregators on standard ports (Google S2 rejecting 16x16 globe -> DuckDuckGo)
- * 6. High-contrast theme-aware monogram badge
+ * Clean zero-noise icon component:
+ * 1. Explicit custom icon URL or uploaded image
+ * 2. Local backend cache (/api/v1/favicon?url=..., populated live by FocusGuide Companion extension)
+ * 3. Theme-calibrated high-contrast monogram fallback (zero third-party probes, zero CORS spam)
  */
 export function SiteIcon({
   title,
@@ -92,99 +115,63 @@ export function SiteIcon({
     });
   }, [url]);
 
-  const candidates = useMemo(() => {
-    const list: string[] = [];
+  const iconSrc = useMemo(() => {
     const custom = iconValue.trim();
     if ((iconType === 'url' || iconType === 'upload') && custom) {
-      appendUnique(list, custom);
+      return custom;
     }
 
     const cleanUrl = url.trim();
-    if (!cleanUrl) return list;
+    if (!cleanUrl) return null;
+    const { origin } = parseUrlParts(cleanUrl);
+    if (!origin) return null;
 
-    const { origin, host, hasCustomPort } = parseUrlParts(cleanUrl);
-    if (!origin || !host) return list;
-
-    const isAutoOrDirect = iconType === 'auto' || iconType === 'direct';
-    const resolved = isAutoOrDirect && cacheVersion === 0 ? getResolvedIcon(cleanUrl) : null;
-
-    // If this site was confirmed to have no icon anywhere within the last 24h, skip all network probes.
-    if (resolved?.kind === 'none' && list.length === 0) {
-      return list;
+    // Skip repeated 404 requests within the same session until extension pushes favicon_updated.
+    if (isOriginKnownMissing(cleanUrl)) {
+      return null;
     }
-
-    // Put the previously resolved winning URL at tier 0 for instant 0ms rendering everywhere.
-    if (resolved?.kind === 'url') {
-      const usableInMode = iconType !== 'direct' || !resolved.src.startsWith('/api/v1/favicon');
-      if (usableInMode) {
-        appendUnique(list, resolved.src);
-      }
-    }
-
-    const directProbes = [
-      `${origin}/favicon.ico`,
-      `${origin}/favicon.svg`,
-      `${origin}/favicon.png`,
-      `${origin}/logo.png`,
-      `${origin}/logo.svg`,
-      `${origin}/apple-touch-icon.png`,
-      `${origin}/images/favicon-32x32.png`,
-      `${origin}/static/favicon.ico`,
-      `${origin}/luci-static/argon/icon/android-icon-192x192.png`,
-      `${origin}/luci-static/argon/favicon.ico`,
-    ];
 
     const verSuffix = cacheVersion > 0 ? `&v=${cacheVersion}` : '';
-    const serverProxyUrl = `/api/v1/favicon?url=${encodeURIComponent(cleanUrl)}${verSuffix}`;
-
-    const preferDirect =
-      iconType === 'direct' || (iconType === 'auto' && cacheVersion === 0 && isOriginDirect(cleanUrl));
-
-    if (preferDirect) {
-      for (const p of directProbes) appendUnique(list, p);
-      // Keep serverProxyUrl as final fallback even in 'direct' mode in case server has FAVICON_CLIENT_CERT
-      // and the site stores its favicon under a hashed HTML <link rel="icon"> path (e.g. /assets/logo-xxx.png).
-      appendUnique(list, serverProxyUrl);
-    } else {
-      appendUnique(list, serverProxyUrl);
-      for (const p of directProbes) appendUnique(list, p);
-    }
-
-    if (!hasCustomPort && iconType !== 'direct') {
-      appendUnique(list, `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
-      appendUnique(list, `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`);
-    }
-
-    return list;
+    return `/api/v1/favicon?url=${encodeURIComponent(origin)}${verSuffix}`;
   }, [url, iconType, iconValue, cacheVersion]);
 
-  const candidatesKey = candidates.join('\n');
-  const [loadState, setLoadState] = useState<{ key: string; tierIdx: number; loaded: boolean }>({
-    key: candidatesKey,
-    tierIdx: 0,
+  const srcKey = iconSrc || '';
+  const [loadState, setLoadState] = useState<{
+    key: string;
+    loaded: boolean;
+    failed: boolean;
+    whiteOnly: boolean;
+  }>({
+    key: srcKey,
     loaded: false,
+    failed: false,
+    whiteOnly: false,
   });
 
-  // Synchronously derive reset state on render whenever candidate list changes (zero effect race).
-  const activeTierIdx = loadState.key === candidatesKey ? loadState.tierIdx : 0;
-  const imgLoaded = loadState.key === candidatesKey ? loadState.loaded : false;
-  const currentSrc = activeTierIdx < candidates.length ? candidates[activeTierIdx] : null;
+  const imgLoaded = loadState.key === srcKey ? loadState.loaded : false;
+  const imgFailed = loadState.key === srcKey ? loadState.failed : false;
+  const isWhiteOnlyLogo = loadState.key === srcKey ? loadState.whiteOnly : false;
+  const activeSrc = iconSrc && !imgFailed ? iconSrc : null;
 
-  // Handle synchronous browser memory-cache hits where `img.complete` is already true immediately after mount.
   useEffect(() => {
-    if (!currentSrc) return;
+    if (!activeSrc) return;
     const img = imgRef.current;
-    if (img && img.complete && img.getAttribute('src') === currentSrc) {
+    if (img && img.complete && img.getAttribute('src') === activeSrc) {
       const w = img.naturalWidth;
       const h = img.naturalHeight;
-      if (w > 0 && h > 0 && !isGoogleFallbackGlobe(currentSrc, w, h)) {
-        setLoadState({ key: candidatesKey, tierIdx: activeTierIdx, loaded: true });
-        if (iconType === 'auto' || iconType === 'direct') {
-          rememberResolvedIcon(url, currentSrc);
+      if (w > 0 && h > 0) {
+        const verdict = inspectLoadedImage(img);
+        if (verdict === 'blank') {
+          if (iconType !== 'url' && iconType !== 'upload') {
+            markOriginMissing(url);
+          }
+          setLoadState({ key: srcKey, loaded: false, failed: true, whiteOnly: false });
+          return;
         }
+        setLoadState({ key: srcKey, loaded: true, failed: false, whiteOnly: verdict === 'white-only' });
       }
     }
-  }, [currentSrc, candidatesKey, activeTierIdx, iconType, url]);
+  }, [activeSrc, srcKey, iconType, url]);
 
   const sizeClass =
     size === 'sm'
@@ -196,20 +183,15 @@ export function SiteIcon({
   const label = (title.trim() || parseUrlParts(url).host || '?').charAt(0).toUpperCase();
   const swatchIdx = hashCode(title + url) % MONOGRAM_SWATCH_COUNT;
 
-  const advanceTier = () => {
-    if (iconType === 'auto' && currentSrc && currentSrc.startsWith('/api/v1/favicon?')) {
-      markOriginDirect(url);
+  const handleFail = () => {
+    if (iconType !== 'url' && iconType !== 'upload') {
+      markOriginMissing(url);
     }
-    const nextIdx = activeTierIdx + 1;
-    if (nextIdx >= candidates.length && (iconType === 'auto' || iconType === 'direct')) {
-      rememberNoIcon(url);
-    }
-    setLoadState({ key: candidatesKey, tierIdx: nextIdx, loaded: false });
+    setLoadState({ key: srcKey, loaded: false, failed: true, whiteOnly: false });
   };
 
   return (
     <span className={`relative inline-flex items-center justify-center shrink-0 select-none ${sizeClass} ${className}`}>
-      {/* Theme-calibrated high-contrast monogram shown while loading or when a site has no icon */}
       {!imgLoaded && (
         <span
           className={`w-full h-full inline-flex items-center justify-center font-semibold ${sizeClass}`}
@@ -222,28 +204,34 @@ export function SiteIcon({
         </span>
       )}
 
-      {currentSrc && (
+      {activeSrc && (
         <img
           ref={imgRef}
-          key={`${candidatesKey}::${activeTierIdx}::${currentSrc}`}
-          src={currentSrc}
+          key={activeSrc}
+          src={activeSrc}
           alt={title}
           decoding="async"
           draggable={false}
           onLoad={(e) => {
-            const w = e.currentTarget.naturalWidth;
-            const h = e.currentTarget.naturalHeight;
-            if (w === 0 || h === 0 || isGoogleFallbackGlobe(currentSrc, w, h)) {
-              advanceTier();
+            const img = e.currentTarget;
+            if (img.naturalWidth === 0 || img.naturalHeight === 0) {
+              handleFail();
               return;
             }
-            if (iconType === 'auto' || iconType === 'direct') {
-              rememberResolvedIcon(url, currentSrc);
+            const verdict = inspectLoadedImage(img);
+            if (verdict === 'blank') {
+              handleFail();
+              return;
             }
-            setLoadState({ key: candidatesKey, tierIdx: activeTierIdx, loaded: true });
+            setLoadState({
+              key: srcKey,
+              loaded: true,
+              failed: false,
+              whiteOnly: verdict === 'white-only',
+            });
           }}
-          onError={advanceTier}
-          className={`${imgLoaded ? 'w-full h-full opacity-100' : 'absolute inset-0 w-full h-full opacity-0'} fg-site-icon-img object-contain select-none transition-opacity duration-150`}
+          onError={handleFail}
+          className={`${imgLoaded ? 'w-full h-full opacity-100' : 'absolute inset-0 w-full h-full opacity-0'} ${isWhiteOnlyLogo ? 'fg-site-icon-white-logo' : ''} fg-site-icon-img object-contain select-none transition-opacity duration-150`}
         />
       )}
     </span>

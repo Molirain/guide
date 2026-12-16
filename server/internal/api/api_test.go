@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net"
@@ -29,15 +32,21 @@ import (
 	"focusguide/server/internal/telemetry"
 )
 
-// Minimal valid 1x1 PNG image bytes.
-var tinyPNG = mustDecodeBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+// Minimal valid 16x16 colored PNG image bytes (non-blank so blank-icon filter accepts it).
+var tinyPNG = mustMakeSolidPNG(16, 16, color.NRGBA{R: 59, G: 103, B: 144, A: 255})
 
-func mustDecodeBase64(s string) []byte {
-	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
+func mustMakeSolidPNG(w, h int, c color.NRGBA) []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
 		panic(err)
 	}
-	return b
+	return buf.Bytes()
 }
 
 type testEnv struct {
@@ -84,7 +93,7 @@ func setupTestEnv(t *testing.T, adminPassword string) *testEnv {
 	t.Cleanup(cancel)
 
 	bingSvc := service.NewBingService(cfg.CacheDir())
-	faviconSvc := service.NewFaviconService(cfg.IconsDir()).SetAllowPrivateHosts(true)
+	faviconSvc := service.NewFaviconService(cfg.IconsDir())
 
 	router := api.NewRouter(api.Dependencies{
 		Config:    cfg,
@@ -546,63 +555,19 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 		t.Fatalf("delete wallpaper failed: %d", rec.Code)
 	}
 
-	// 3. Favicon fetcher parses <link rel="icon"> and caches on disk.
-	var favHits atomic.Int32
-	env.favicon.WithHTTPClient(&http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			if r.URL.Host == "good.example.com" {
-				switch r.URL.Path {
-				case "", "/":
-					return httpResp(http.StatusOK, "text/html", []byte(`<html><head><link rel="icon" href="/assets/logo.png"></head></html>`), r), nil
-				case "/assets/logo.png":
-					favHits.Add(1)
-					return httpResp(http.StatusOK, "image/png", tinyPNG, r), nil
-				}
-			}
-			return httpResp(http.StatusNotFound, "text/plain", []byte("not found"), r), nil
-		}),
-	})
-
-	favReq := httptest.NewRequest(http.MethodGet, "/api/v1/favicon?url=https://good.example.com", nil)
-	favRec := httptest.NewRecorder()
-	env.router.ServeHTTP(favRec, favReq)
-	if favRec.Code != http.StatusOK || !bytes.Equal(favRec.Body.Bytes(), tinyPNG) {
-		t.Fatalf("expected favicon 200 PNG, got %d %s", favRec.Code, favRec.Body.String())
-	}
-	// Second request hits disk cache.
-	favRec2 := httptest.NewRecorder()
-	env.router.ServeHTTP(favRec2, favReq)
-	if favRec2.Code != http.StatusOK || favHits.Load() != 1 {
-		t.Fatalf("expected cached favicon (hits=1), got hits=%d", favHits.Load())
-	}
-
-	// Target with no favicon returns 404.
-	missingReq := httptest.NewRequest(http.MethodGet, "/api/v1/favicon?url=https://missing.example.com", nil)
+	// 3. Favicon service acts purely as a local disk cache populated by the browser extension.
+	// Uncached origins return 404 immediately without outbound network requests.
+	missingReq := httptest.NewRequest(http.MethodGet, "/api/v1/favicon?url=https://nas.example.test:8443/desktop/", nil)
 	missingRec := httptest.NewRecorder()
 	env.router.ServeHTTP(missingRec, missingReq)
 	if missingRec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for missing favicon, got %d", missingRec.Code)
+		t.Fatalf("expected 404 for uncached favicon, got %d", missingRec.Code)
 	}
 
-	// CheckMissing reports missing.example.com as uncached while good.example.com is cached.
-	chkRec, chkEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/check", map[string]any{
-		"urls": []string{"https://good.example.com/path", "https://missing.example.com/sub"},
-	}, nil)
-	if chkRec.Code != http.StatusOK {
-		t.Fatalf("favicon check failed: %d %s", chkRec.Code, chkRec.Body.String())
-	}
-	var chkData struct {
-		MissingURLs []string `json:"missing_urls"`
-	}
-	_ = json.Unmarshal(chkEnv.Data, &chkData)
-	if len(chkData.MissingURLs) != 1 || chkData.MissingURLs[0] != "https://missing.example.com/sub" {
-		t.Fatalf("expected only missing.example.com in missing_urls, got %+v", chkData.MissingURLs)
-	}
-
-	// Browser uploads favicon for the unreachable site via POST /api/v1/favicon/cache (multipart).
+	// Extension uploads favicon via multipart POST /api/v1/favicon/cache.
 	var favUpBuf bytes.Buffer
 	favMW := multipart.NewWriter(&favUpBuf)
-	_ = favMW.WriteField("url", "https://missing.example.com/sub")
+	_ = favMW.WriteField("url", "https://nas.example.test:8443/desktop/")
 	ffw, _ := favMW.CreateFormFile("file", "favicon.png")
 	_, _ = ffw.Write(tinyPNG)
 	_ = favMW.Close()
@@ -612,50 +577,40 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 	favUpRec := httptest.NewRecorder()
 	env.router.ServeHTTP(favUpRec, favUpReq)
 	if favUpRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on client favicon upload, got %d %s", favUpRec.Code, favUpRec.Body.String())
+		t.Fatalf("expected 200 on extension favicon upload, got %d %s", favUpRec.Code, favUpRec.Body.String())
 	}
 
-	// Subsequent GET /api/v1/favicon for missing.example.com now serves the permanent client-cached PNG!
-	healedRec := httptest.NewRecorder()
-	env.router.ServeHTTP(healedRec, missingReq)
-	if healedRec.Code != http.StatusOK || !bytes.Equal(healedRec.Body.Bytes(), tinyPNG) {
-		t.Fatalf("expected 200 healed favicon PNG from disk cache, got %d", healedRec.Code)
+	// Subsequent GET /api/v1/favicon serves cached PNG with ETag + 304 support.
+	cachedRec := httptest.NewRecorder()
+	env.router.ServeHTTP(cachedRec, missingReq)
+	if cachedRec.Code != http.StatusOK || !bytes.Equal(cachedRec.Body.Bytes(), tinyPNG) {
+		t.Fatalf("expected 200 cached PNG from disk, got %d", cachedRec.Code)
+	}
+	etag := cachedRec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected non-empty ETag on cached favicon")
+	}
+	notModReq := httptest.NewRequest(http.MethodGet, "/api/v1/favicon?url=https://nas.example.test:8443/", nil)
+	notModReq.Header.Set("If-None-Match", etag)
+	notModRec := httptest.NewRecorder()
+	env.router.ServeHTTP(notModRec, notModReq)
+	if notModRec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified for matching ETag, got %d", notModRec.Code)
 	}
 
-	// POST /api/v1/favicon/refresh purges existing cache and re-fetches from server cleanly.
-	refreshGoodRec, refreshGoodEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/refresh", map[string]any{
-		"url": "https://good.example.com",
+	// CheckMissing reports only uncached origins.
+	chkRec, chkEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/check", map[string]any{
+		"urls": []string{"https://nas.example.test:8443/other", "https://uncached.example.com/sub"},
 	}, nil)
-	if refreshGoodRec.Code != http.StatusOK || favHits.Load() < 2 {
-		t.Fatalf("expected refresh to bypass disk cache and re-fetch good.example.com (hits=%d), got %d %s", favHits.Load(), refreshGoodRec.Code, refreshGoodRec.Body.String())
+	if chkRec.Code != http.StatusOK {
+		t.Fatalf("favicon check failed: %d %s", chkRec.Code, chkRec.Body.String())
 	}
-	var refreshGoodData struct {
-		Cached bool   `json:"cached"`
-		Source string `json:"source"`
+	var chkData struct {
+		MissingURLs []string `json:"missing_urls"`
 	}
-	_ = json.Unmarshal(refreshGoodEnv.Data, &refreshGoodData)
-	if !refreshGoodData.Cached || refreshGoodData.Source != "server" {
-		t.Fatalf("expected cached=true source=server on refresh, got %+v", refreshGoodData)
-	}
-
-	// Refreshing missing.example.com purges the old client-cached icon and reports cached=false.
-	refreshMissRec, refreshMissEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/refresh", map[string]any{
-		"url": "https://missing.example.com",
-	}, nil)
-	if refreshMissRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on refresh miss, got %d", refreshMissRec.Code)
-	}
-	var refreshMissData struct {
-		Cached bool `json:"cached"`
-	}
-	_ = json.Unmarshal(refreshMissEnv.Data, &refreshMissData)
-	if refreshMissData.Cached {
-		t.Fatalf("expected cached=false after refreshing unreachable origin")
-	}
-	afterPurgeRec := httptest.NewRecorder()
-	env.router.ServeHTTP(afterPurgeRec, missingReq)
-	if afterPurgeRec.Code != http.StatusNotFound {
-		t.Fatalf("expected old client cache to be purged on refresh, got %d", afterPurgeRec.Code)
+	_ = json.Unmarshal(chkEnv.Data, &chkData)
+	if len(chkData.MissingURLs) != 1 || chkData.MissingURLs[0] != "https://uncached.example.com/sub" {
+		t.Fatalf("expected only uncached.example.com in missing_urls, got %+v", chkData.MissingURLs)
 	}
 
 	// DELETE /api/v1/favicon/cache purges all cached icons cleanly.
@@ -664,7 +619,7 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 		t.Fatalf("expected 200 on DELETE /api/v1/favicon/cache, got %d %s", purgeAllRec.Code, purgeAllRec.Body.String())
 	}
 	chkAfterPurgeRec, chkAfterPurgeEnv := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/check", map[string]any{
-		"urls": []string{"https://good.example.com"},
+		"urls": []string{"https://nas.example.test:8443"},
 	}, nil)
 	if chkAfterPurgeRec.Code != http.StatusOK {
 		t.Fatalf("favicon check after purge failed: %d", chkAfterPurgeRec.Code)
@@ -674,7 +629,7 @@ func TestBingProxyCacheAndWallpapersAndFavicon(t *testing.T) {
 	}
 	_ = json.Unmarshal(chkAfterPurgeEnv.Data, &chkAfter)
 	if len(chkAfter.MissingURLs) != 1 {
-		t.Fatalf("expected good.example.com to be uncached after purge-all, got %+v", chkAfter.MissingURLs)
+		t.Fatalf("expected nas.example.test:8443 to be uncached after purge-all, got %+v", chkAfter.MissingURLs)
 	}
 
 	// Reject HTML payload disguised as favicon upload.
@@ -1300,5 +1255,80 @@ func TestPlansCRUDPriorityTimeSortingAndBackup(t *testing.T) {
 	_ = json.Unmarshal(afterLegacyEnv.Data, &afterLegacy)
 	if len(afterLegacy) != len(exported.Plans) {
 		t.Fatalf("legacy import without plans field should preserve existing plans, got %d", len(afterLegacy))
+	}
+}
+
+func TestFaviconPureCacheBlankGuardAndWSBroadcast(t *testing.T) {
+	env := setupTestEnv(t, "")
+	blankTransparentPNG := mustMakeSolidPNG(16, 16, color.NRGBA{R: 0, G: 0, B: 0, A: 0})
+	blankWhitePNG := mustMakeSolidPNG(16, 16, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+
+	// 1. Blank transparent & solid-white PNG uploads are rejected with 400.
+	for _, sample := range [][]byte{blankTransparentPNG, blankWhitePNG} {
+		rec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/cache", map[string]any{
+			"url":      "https://blank-cas.example.edu/login",
+			"data_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(sample),
+		}, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 rejecting blank icon upload, got %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Connect WebSocket client and verify POST /api/v1/favicon/cache pushes live favicon_updated event.
+	pl := newPipeListener()
+	srv := &http.Server{Handler: env.router}
+	go func() { _ = srv.Serve(pl) }()
+	defer func() {
+		_ = srv.Close()
+		_ = pl.Close()
+	}()
+	pipeHTTPClient := &http.Client{
+		Transport: &http.Transport{DialContext: pl.DialContext},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	subConn, _, err := websocket.Dial(ctx, "ws://inmem/api/v1/ws/telemetry", &websocket.DialOptions{
+		HTTPClient: pipeHTTPClient,
+	})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer func() { _ = subConn.Close(websocket.StatusNormalClosure, "bye") }()
+
+	// Drain initial telemetry_snapshot frame.
+	if _, _, err := subConn.Read(ctx); err != nil {
+		t.Fatalf("read initial ws snapshot: %v", err)
+	}
+
+	upRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/favicon/cache", map[string]any{
+		"url":      "https://nas.svc.example.com:8443/desktop/?os=ugospro",
+		"data_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(tinyPNG),
+	}, nil)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 uploading valid icon, got %d %s", upRec.Code, upRec.Body.String())
+	}
+
+	var favMsg struct {
+		Type   string `json:"type"`
+		Origin string `json:"origin"`
+	}
+	for i := 0; i < 4; i++ {
+		_, raw, readErr := subConn.Read(ctx)
+		if readErr != nil {
+			t.Fatalf("waiting for favicon_updated ws event: %v", readErr)
+		}
+		var probe struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(raw, &probe)
+		if probe.Type == "favicon_updated" {
+			_ = json.Unmarshal(raw, &favMsg)
+			break
+		}
+	}
+	if favMsg.Type != "favicon_updated" || favMsg.Origin != "https://nas.svc.example.com:8443" {
+		t.Fatalf("unexpected favicon_updated ws frame: %+v", favMsg)
 	}
 }
