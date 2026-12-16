@@ -1171,3 +1171,134 @@ func TestSecurityHardeningAndGzipAPI(t *testing.T) {
 		t.Fatalf("unexpected normalized favicon_allow_hosts: %+v", savedCfg.FaviconAllowHosts)
 	}
 }
+
+func TestPlansCRUDPriorityTimeSortingAndBackup(t *testing.T) {
+	env := setupTestEnv(t, "")
+
+	// 1. Validation: reject invalid date/time/priority/category.
+	badRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/plans", map[string]any{
+		"title":    "Bad Date",
+		"due_date": "2026/12/20",
+	}, nil)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid due_date, got %d", badRec.Code)
+	}
+	badTimeRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/plans", map[string]any{
+		"title":    "Bad Time",
+		"due_date": "2026-12-20",
+		"due_time": "25:99",
+	}, nil)
+	if badTimeRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid due_time, got %d", badTimeRec.Code)
+	}
+
+	// 2. Create plans in intentionally scrambled order to test priority + shortest time sorting.
+	createPlan := func(payload map[string]any) model.Plan {
+		rec, resp := doJSON(t, env.router, http.MethodPost, "/api/v1/plans", payload, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create plan failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var p model.Plan
+		_ = json.Unmarshal(resp.Data, &p)
+		return p
+	}
+
+	pNoDateHigh := createPlan(map[string]any{"title": "高优无期限", "category": "task", "priority": "high"})
+	pHighAllDay := createPlan(map[string]any{"title": "高优全天", "category": "homework", "priority": "high", "due_date": "2026-12-20"})
+	pHighLate := createPlan(map[string]any{"title": "高优晚场", "category": "exam", "priority": "high", "due_date": "2026-12-20", "due_time": "19:00"})
+	pHighEarly := createPlan(map[string]any{"title": "高优早场", "category": "exam", "priority": "high", "due_date": "2026-12-20", "due_time": "09:30", "notes": "教三 201"})
+	pUrgentFar := createPlan(map[string]any{"title": "紧急远期", "category": "exam", "priority": "urgent", "due_date": "2027-01-10"})
+	pDefaultMed := createPlan(map[string]any{"title": "默认中优", "due_date": "2026-12-18"})
+
+	if pDefaultMed.Priority != "medium" || pDefaultMed.Category != "task" {
+		t.Fatalf("expected default medium/task, got %s/%s", pDefaultMed.Priority, pDefaultMed.Category)
+	}
+
+	listRec, listEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/plans", nil, nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list plans failed: %d", listRec.Code)
+	}
+	var listed []model.Plan
+	_ = json.Unmarshal(listEnv.Data, &listed)
+	wantOrder := []string{pUrgentFar.ID, pHighEarly.ID, pHighLate.ID, pHighAllDay.ID, pNoDateHigh.ID, pDefaultMed.ID}
+	if len(listed) != len(wantOrder) {
+		t.Fatalf("expected %d plans, got %d", len(wantOrder), len(listed))
+	}
+	for i, wantID := range wantOrder {
+		if listed[i].ID != wantID {
+			t.Fatalf("order mismatch at index %d: got %q (%s), want %q", i, listed[i].ID, listed[i].Title, wantID)
+		}
+	}
+
+	// 3. Clearing due_date must also clear due_time; completing moves item to bottom and sets completed_at.
+	updRec, updEnv := doJSON(t, env.router, http.MethodPut, "/api/v1/plans/"+pHighEarly.ID, map[string]any{
+		"due_date":  "",
+		"completed": true,
+	}, nil)
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("update plan failed: %d %s", updRec.Code, updRec.Body.String())
+	}
+	var updated model.Plan
+	_ = json.Unmarshal(updEnv.Data, &updated)
+	if updated.DueDate != "" || updated.DueTime != "" || !updated.Completed || updated.CompletedAt == 0 {
+		t.Fatalf("unexpected updated plan state: %+v", updated)
+	}
+
+	// 4. Bootstrap includes plans array.
+	bootRec, bootEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/bootstrap", nil, nil)
+	if bootRec.Code != http.StatusOK {
+		t.Fatalf("bootstrap failed: %d", bootRec.Code)
+	}
+	var boot struct {
+		Plans []model.Plan `json:"plans"`
+	}
+	_ = json.Unmarshal(bootEnv.Data, &boot)
+	if len(boot.Plans) != len(wantOrder) {
+		t.Fatalf("expected %d plans in bootstrap, got %d", len(wantOrder), len(boot.Plans))
+	}
+
+	// 5. Clear completed removes only completed plans.
+	clearRec, clearEnv := doJSON(t, env.router, http.MethodDelete, "/api/v1/plans/completed", nil, nil)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear completed failed: %d %s", clearRec.Code, clearRec.Body.String())
+	}
+	var clearRes struct {
+		DeletedCount int64 `json:"deleted_count"`
+	}
+	_ = json.Unmarshal(clearEnv.Data, &clearRes)
+	if clearRes.DeletedCount != 1 {
+		t.Fatalf("expected deleted_count=1, got %d", clearRes.DeletedCount)
+	}
+
+	// 6. Export/Import preserves plans; importing legacy v1 bundle without plans field does not wipe plans.
+	expRec, expEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/export", nil, nil)
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("export failed: %d", expRec.Code)
+	}
+	var exported model.ExportBundle
+	_ = json.Unmarshal(expEnv.Data, &exported)
+	if len(exported.Plans) != len(wantOrder)-1 {
+		t.Fatalf("expected %d exported plans, got %d", len(wantOrder)-1, len(exported.Plans))
+	}
+
+	legacyImport := map[string]any{
+		"version":    1,
+		"config":     exported.Config,
+		"bookmarks":  exported.Bookmarks,
+		"todos":      exported.Todos,
+		"countdowns": exported.Countdowns,
+	}
+	impRec, _ := doJSON(t, env.router, http.MethodPost, "/api/v1/import", legacyImport, nil)
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("legacy v1 import failed: %d %s", impRec.Code, impRec.Body.String())
+	}
+	afterLegacyRec, afterLegacyEnv := doJSON(t, env.router, http.MethodGet, "/api/v1/plans", nil, nil)
+	if afterLegacyRec.Code != http.StatusOK {
+		t.Fatalf("list plans after legacy import failed: %d", afterLegacyRec.Code)
+	}
+	var afterLegacy []model.Plan
+	_ = json.Unmarshal(afterLegacyEnv.Data, &afterLegacy)
+	if len(afterLegacy) != len(exported.Plans) {
+		t.Fatalf("legacy import without plans field should preserve existing plans, got %d", len(afterLegacy))
+	}
+}

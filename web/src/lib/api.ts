@@ -10,6 +10,7 @@ import type {
   MetricsRange,
   NodeMetricsResponse,
   NodeReorderItem,
+  Plan,
   ProbeNode,
   TelemetryBroadcast,
   Todo,
@@ -184,6 +185,27 @@ export const api = {
     }),
   deleteCountdown: (id: string) =>
     request<{ id: string; deleted: boolean }>(`/countdowns/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Planner Events
+  listPlans: () => request<Plan[]>('/plans'),
+  createPlan: (payload: Partial<Plan>) =>
+    request<Plan>('/plans', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePlan: (id: string, payload: Partial<Plan>) =>
+    request<Plan>(`/plans/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deletePlan: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/plans/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  clearCompletedPlans: () =>
+    request<{ deleted_count: number }>('/plans/completed', {
       method: 'DELETE',
     }),
 

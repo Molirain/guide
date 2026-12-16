@@ -11,6 +11,8 @@ import {
   type BookmarkReorderItem,
   type Countdown,
   type ExportBundle,
+  type Plan,
+  type PlanCategory,
   type TelemetryBroadcast,
   type Todo,
   type Wallpaper,
@@ -23,12 +25,19 @@ export interface BookmarkModalState {
   defaultParentId: string | null;
 }
 
+export interface PlannerModalState {
+  open: boolean;
+  editingPlan: Plan | null;
+  defaultCategory: PlanCategory;
+}
+
 interface AppState {
   // Persisted SWR snapshot (0ms cold start)
   config: AppConfig;
   bookmarks: Bookmark[];
   todos: Todo[];
   countdowns: Countdown[];
+  plans: Plan[];
   bingWallpapers: BingWallpaper[];
   localWallpapers: Wallpaper[];
   authToken: string;
@@ -48,6 +57,7 @@ interface AppState {
   settingsOpen: boolean;
   authModalOpen: boolean;
   bookmarkModal: BookmarkModalState;
+  plannerModal: PlannerModalState;
   toast: { id: number; text: string; tone: 'info' | 'error' | 'success' } | null;
 
   // Actions
@@ -83,6 +93,12 @@ interface AppState {
   updateCountdown: (id: string, payload: Partial<Countdown>) => Promise<Countdown | null>;
   deleteCountdown: (id: string) => Promise<boolean>;
 
+  // Planner Events
+  createPlan: (payload: Partial<Plan>) => Promise<Plan | null>;
+  updatePlan: (id: string, payload: Partial<Plan>) => Promise<Plan | null>;
+  deletePlan: (id: string) => Promise<boolean>;
+  clearCompletedPlans: () => Promise<boolean>;
+
   // Wallpapers
   uploadWallpaper: (file: File) => Promise<Wallpaper | null>;
   favoriteBingWallpaper: (wp: BingWallpaper) => Promise<Wallpaper | null>;
@@ -101,6 +117,8 @@ interface AppState {
   setAuthModalOpen: (open: boolean) => void;
   openBookmarkModal: (opts?: Partial<BookmarkModalState>) => void;
   closeBookmarkModal: () => void;
+  openPlannerModal: (plan?: Plan | null, defaultCategory?: PlanCategory) => void;
+  closePlannerModal: () => void;
   closeTopOverlay: () => boolean;
 }
 
@@ -144,6 +162,7 @@ export const useAppStore = create<AppState>()(
         bookmarks: [],
         todos: [],
         countdowns: [],
+        plans: [],
         bingWallpapers: [],
         localWallpapers: [],
         authToken: '',
@@ -166,6 +185,11 @@ export const useAppStore = create<AppState>()(
           tab: 'bookmark',
           editingBookmark: null,
           defaultParentId: null,
+        },
+        plannerModal: {
+          open: false,
+          editingPlan: null,
+          defaultCategory: 'task',
         },
         toast: null,
 
@@ -216,6 +240,7 @@ export const useAppStore = create<AppState>()(
                 bookmarks: payload.bookmarks ?? prev.bookmarks,
                 todos: payload.todos ?? prev.todos,
                 countdowns: payload.countdowns ?? prev.countdowns,
+                plans: payload.plans ?? prev.plans,
                 localWallpapers: payload.wallpapers ?? prev.localWallpapers,
                 bingWallpapers:
                   payload.bing_wallpapers && payload.bing_wallpapers.length > 0
@@ -237,12 +262,13 @@ export const useAppStore = create<AppState>()(
               }
             }
 
-            const [authRes, cfgRes, bmRes, todoRes, cdRes, bingRes, wpRes] = await Promise.allSettled([
+            const [authRes, cfgRes, bmRes, todoRes, cdRes, planRes, bingRes, wpRes] = await Promise.allSettled([
               api.getAuthStatus(),
               api.getConfig(),
               api.listBookmarks(),
               api.listTodos(),
               api.listCountdowns(),
+              api.listPlans(),
               api.listBingWallpapers(false),
               api.listWallpapers(),
             ]);
@@ -263,6 +289,9 @@ export const useAppStore = create<AppState>()(
             }
             if (cdRes.status === 'fulfilled') {
               set({ countdowns: cdRes.value });
+            }
+            if (planRes.status === 'fulfilled') {
+              set({ plans: planRes.value });
             }
             if (bingRes.status === 'fulfilled' && bingRes.value.items?.length) {
               set({
@@ -378,6 +407,7 @@ export const useAppStore = create<AppState>()(
               bookmarks: res.bookmarks || [],
               todos: res.todos || [],
               countdowns: res.countdowns || [],
+              plans: res.plans || [],
             });
             applyAppearanceConfig(merged);
             get().showToast('备份数据已导入并同步', 'success');
@@ -516,6 +546,99 @@ export const useAppStore = create<AppState>()(
           }
         },
 
+        createPlan: async (payload) => {
+          try {
+            const created = await api.createPlan(payload);
+            set({ plans: [...get().plans, created] });
+            return created;
+          } catch (err) {
+            handleMutationError(err, '创建计划事件失败');
+            return null;
+          }
+        },
+
+        updatePlan: async (id, payload) => {
+          const prev = get().plans;
+          const nowSec = Math.floor(Date.now() / 1000);
+          set({
+            plans: prev.map((p) => {
+              if (p.id !== id) return p;
+              const nextCompleted = payload.completed ?? p.completed;
+              const nextCompletedAt =
+                payload.completed !== undefined
+                  ? payload.completed
+                    ? p.completed_at || nowSec
+                    : 0
+                  : p.completed_at;
+              const nextDueDate = payload.due_date !== undefined ? payload.due_date : p.due_date;
+              const nextDueTime =
+                nextDueDate === ''
+                  ? ''
+                  : payload.due_time !== undefined
+                    ? payload.due_time
+                    : p.due_time;
+              return {
+                ...p,
+                ...payload,
+                due_date: nextDueDate,
+                due_time: nextDueTime,
+                completed: nextCompleted,
+                completed_at: nextCompletedAt,
+              };
+            }),
+          });
+          try {
+            const updated = await api.updatePlan(id, payload);
+            set((state) => ({
+              plans: state.plans.map((p) => (p.id === id ? updated : p)),
+              plannerModal:
+                state.plannerModal.editingPlan?.id === id
+                  ? { ...state.plannerModal, editingPlan: updated }
+                  : state.plannerModal,
+            }));
+            return updated;
+          } catch (err) {
+            set({ plans: prev });
+            handleMutationError(err, '更新计划事件失败');
+            return null;
+          }
+        },
+
+        deletePlan: async (id) => {
+          const prev = get().plans;
+          set((state) => ({
+            plans: state.plans.filter((p) => p.id !== id),
+            plannerModal:
+              state.plannerModal.editingPlan?.id === id
+                ? { open: false, editingPlan: null, defaultCategory: 'task' }
+                : state.plannerModal,
+          }));
+          try {
+            await api.deletePlan(id);
+            return true;
+          } catch (err) {
+            set({ plans: prev });
+            handleMutationError(err, '删除计划事件失败');
+            return false;
+          }
+        },
+
+        clearCompletedPlans: async () => {
+          const prev = get().plans;
+          set({ plans: prev.filter((p) => !p.completed) });
+          try {
+            const res = await api.clearCompletedPlans();
+            if (res.deleted_count > 0) {
+              get().showToast(`已清理 ${res.deleted_count} 条已完成计划`, 'info');
+            }
+            return true;
+          } catch (err) {
+            set({ plans: prev });
+            handleMutationError(err, '清理已完成计划失败');
+            return false;
+          }
+        },
+
         uploadWallpaper: async (file) => {
           try {
             const wp = await api.uploadWallpaper(file);
@@ -613,10 +736,32 @@ export const useAppStore = create<AppState>()(
             },
           }),
 
+        openPlannerModal: (plan = null, defaultCategory: PlanCategory = 'task') =>
+          set({
+            plannerModal: {
+              open: true,
+              editingPlan: plan,
+              defaultCategory,
+            },
+          }),
+
+        closePlannerModal: () =>
+          set({
+            plannerModal: {
+              open: false,
+              editingPlan: null,
+              defaultCategory: 'task',
+            },
+          }),
+
         closeTopOverlay: () => {
           const s = get();
           if (s.authModalOpen) {
             set({ authModalOpen: false });
+            return true;
+          }
+          if (s.plannerModal.open) {
+            s.closePlannerModal();
             return true;
           }
           if (s.bookmarkModal.open) {
@@ -646,6 +791,7 @@ export const useAppStore = create<AppState>()(
         bookmarks: state.bookmarks,
         todos: state.todos,
         countdowns: state.countdowns,
+        plans: state.plans,
         bingWallpapers: state.bingWallpapers,
         localWallpapers: state.localWallpapers,
         authToken: state.authToken,

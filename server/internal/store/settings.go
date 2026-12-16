@@ -69,13 +69,18 @@ func (s *Store) ExportAll(ctx context.Context) (model.ExportBundle, error) {
 	if err != nil {
 		return model.ExportBundle{}, err
 	}
+	plans, err := s.ListPlans(ctx)
+	if err != nil {
+		return model.ExportBundle{}, err
+	}
 	return model.ExportBundle{
-		Version:    1,
+		Version:    2,
 		ExportedAt: time.Now().Unix(),
 		Config:     cfg,
 		Bookmarks:  bookmarks,
 		Todos:      todos,
 		Countdowns: countdowns,
+		Plans:      plans,
 	}, nil
 }
 
@@ -196,6 +201,42 @@ func (s *Store) ImportAll(ctx context.Context, bundle model.ExportBundle) error 
 			id, c.Title, c.TargetDate, boolToInt(c.Pinned), c.SortOrder, created, now,
 		); err != nil {
 			return err
+		}
+	}
+
+	// Only replace plans when the backup bundle includes a plans array (keeps v1 backups non-destructive).
+	if bundle.Plans != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plans`); err != nil {
+			return err
+		}
+		for _, p := range bundle.Plans {
+			normalized, err := validateAndNormalizePlan(p)
+			if err != nil {
+				continue
+			}
+			if normalized.ID == "" {
+				normalized.ID = NewID()
+			}
+			created := normalized.CreatedAt
+			if created == 0 {
+				created = now
+			}
+			completedAt := normalized.CompletedAt
+			if normalized.Completed && completedAt == 0 {
+				completedAt = now
+			}
+			if !normalized.Completed {
+				completedAt = 0
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO plans(id, title, category, priority, due_date, due_time, notes, completed, completed_at, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				normalized.ID, normalized.Title, normalized.Category, normalized.Priority,
+				normalized.DueDate, normalized.DueTime, normalized.Notes,
+				boolToInt(normalized.Completed), completedAt, created, now,
+			); err != nil {
+				return err
+			}
 		}
 	}
 

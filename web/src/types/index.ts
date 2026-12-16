@@ -60,6 +60,7 @@ export interface WidgetsConfig {
   pomodoro_short_break: number;
   pomodoro_long_break: number;
   show_todo: boolean;
+  show_planner: boolean;
   show_telemetry: boolean;
   show_countdown: boolean;
 }
@@ -115,6 +116,23 @@ export interface Countdown {
   updated_at: number;
 }
 
+export type PlanCategory = 'exam' | 'homework' | 'task' | 'event';
+export type PlanPriority = 'urgent' | 'high' | 'medium' | 'low';
+
+export interface Plan {
+  id: string;
+  title: string;
+  category: PlanCategory;
+  priority: PlanPriority;
+  due_date: string; // optional YYYY-MM-DD
+  due_time: string; // optional HH:mm
+  notes: string;
+  completed: boolean;
+  completed_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface Wallpaper {
   id: string;
   filename: string;
@@ -162,6 +180,7 @@ export interface ExportBundle {
   bookmarks: Bookmark[];
   todos: Todo[];
   countdowns: Countdown[];
+  plans?: Plan[];
 }
 
 export interface AuthStatus {
@@ -178,6 +197,7 @@ export interface BootstrapPayload {
   bookmarks: Bookmark[];
   todos: Todo[];
   countdowns: Countdown[];
+  plans?: Plan[];
   wallpapers: Wallpaper[];
   bing_wallpapers: BingWallpaper[];
   bing_has_more: boolean;
@@ -365,6 +385,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     pomodoro_short_break: 5,
     pomodoro_long_break: 15,
     show_todo: true,
+    show_planner: true,
     show_telemetry: true,
     show_countdown: true,
   },

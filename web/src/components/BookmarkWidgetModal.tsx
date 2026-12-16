@@ -3,10 +3,11 @@ import { Calendar, Pencil, Pin, Trash2, Upload, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { SiteIcon } from '@/components/SiteIcon';
 import { daysUntilDate } from '@/lib/format';
-import { api } from '@/lib/api';
+import { ApiError, api } from '@/lib/api';
 import {
   bumpFaviconCacheVersion,
   clearOriginDirect,
+  clearResolvedIcon,
   markOriginDirect,
   syncSingleFavicon,
 } from '@/lib/faviconSync';
@@ -32,6 +33,7 @@ export function BookmarkWidgetModal() {
 
   // Bookmark form state
   const [url, setUrl] = useState('');
+  const [debouncedPreviewUrl, setDebouncedPreviewUrl] = useState('');
   const [title, setTitle] = useState('');
   const [iconType, setIconType] = useState<'auto' | 'direct' | 'url' | 'upload'>('auto');
   const [iconValue, setIconValue] = useState('');
@@ -56,6 +58,7 @@ export function BookmarkWidgetModal() {
     const bm = modal.editingBookmark;
     if (bm) {
       setUrl(bm.url);
+      setDebouncedPreviewUrl(bm.url);
       setTitle(bm.title);
       setIconType(
         bm.icon_type === 'direct' || bm.icon_type === 'url' || bm.icon_type === 'upload'
@@ -66,6 +69,7 @@ export function BookmarkWidgetModal() {
       setParentId(bm.parent_id);
     } else {
       setUrl('');
+      setDebouncedPreviewUrl('');
       setTitle('');
       setIconType('auto');
       setIconValue('');
@@ -77,13 +81,27 @@ export function BookmarkWidgetModal() {
     setCdTitle('');
   }, [modal.open, modal.editingBookmark, modal.defaultParentId]);
 
-  if (!modal.open) return null;
-
   const normalizedUrl = (() => {
     const t = url.trim();
     if (!t) return '';
     return /^https?:\/\//i.test(t) ? t : `https://${t}`;
   })();
+
+  // Debounce live preview URL while typing so partial keystrokes never fire bogus favicon requests.
+  useEffect(() => {
+    if (!modal.open) return;
+    if (!normalizedUrl) {
+      setDebouncedPreviewUrl('');
+      return;
+    }
+    if (normalizedUrl === debouncedPreviewUrl) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedPreviewUrl(normalizedUrl);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [modal.open, normalizedUrl, debouncedPreviewUrl]);
+
+  if (!modal.open) return null;
 
   const handleAutoFillFromUrl = async () => {
     if (!normalizedUrl) return;
@@ -93,9 +111,12 @@ export function BookmarkWidgetModal() {
         const pretty = host.split('.')[0];
         setTitle(pretty.charAt(0).toUpperCase() + pretty.slice(1));
       }
+      setDebouncedPreviewUrl(normalizedUrl);
       if (iconType !== 'direct') {
         setIconType('auto');
       }
+
+      clearResolvedIcon(normalizedUrl);
 
       if (iconType === 'direct') {
         markOriginDirect(normalizedUrl);
@@ -107,10 +128,14 @@ export function BookmarkWidgetModal() {
       // Step 1: Clear any direct-only hint, purge stale server cache, and let backend scrape HTML <link rel="icon">.
       clearOriginDirect(normalizedUrl);
       let serverCached = false;
+      let unauthorized = false;
       try {
         const res = await api.refreshFavicon(normalizedUrl);
         serverCached = Boolean(res?.cached);
-      } catch {
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          unauthorized = true;
+        }
         serverCached = false;
       }
 
@@ -119,6 +144,11 @@ export function BookmarkWidgetModal() {
 
       if (serverCached) {
         showToast('已从目标网站重新拉取并缓存图标（每周自动更新）', 'success');
+        return;
+      }
+
+      if (unauthorized) {
+        showToast('当前为只读模式，已刷新本地预览；如需写入服务端缓存请先解锁管理员', 'info');
         return;
       }
 
@@ -364,7 +394,7 @@ export function BookmarkWidgetModal() {
                     >
                       <SiteIcon
                         title={title || '网站'}
-                        url={normalizedUrl}
+                        url={debouncedPreviewUrl}
                         iconType={iconType}
                         iconValue={iconValue}
                         size="lg"

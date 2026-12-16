@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -146,16 +147,29 @@ func (s *FaviconService) buildHTTPClient(tlsCfg *tls.Config) *http.Client {
 				if err != nil || len(ips) == 0 {
 					return nil, fmt.Errorf("resolve host %q: %w", host, err)
 				}
-				var safeIP net.IP
+				var v4IPs, v6IPs []net.IP
 				for _, ipAddr := range ips {
 					if isDisallowedIP(ipAddr.IP) {
+						log.Printf("favicon SSRF guard blocked %s -> %s (if self-hosted, add to Settings -> 内网图标抓取白名单 or FAVICON_ALLOW_HOSTS)", host, ipAddr.IP.String())
 						return nil, fmt.Errorf("%w: host resolves to private or reserved IP", ErrInvalidFaviconURL)
 					}
-					if safeIP == nil {
-						safeIP = ipAddr.IP
+					if v4 := ipAddr.IP.To4(); v4 != nil {
+						v4IPs = append(v4IPs, v4)
+					} else {
+						v6IPs = append(v6IPs, ipAddr.IP)
 					}
 				}
-				return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP.String(), port))
+				// Prefer IPv4 before IPv6 (critical inside IPv4-only Docker bridge containers) and fall back across all resolved IPs.
+				ordered := append(v4IPs, v6IPs...)
+				var lastErr error
+				for _, ip := range ordered {
+					conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if dialErr == nil {
+						return conn, nil
+					}
+					lastErr = dialErr
+				}
+				return nil, lastErr
 			},
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -568,7 +582,12 @@ func (s *FaviconService) discoverIconURLs(ctx context.Context, pageURL *url.URL)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+	// Many self-hosted login portals (e.g. OpenWrt LuCI) return 401/403 with a full HTML page containing <link rel="icon">.
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	isHTML := strings.Contains(ct, "html") || ct == ""
+	statusAllowed := (resp.StatusCode >= 200 && resp.StatusCode < 400) ||
+		((resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && isHTML)
+	if !statusAllowed {
 		return nil
 	}
 

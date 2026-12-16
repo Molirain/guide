@@ -1280,6 +1280,13 @@ export function SettingsDrawer() {
                   commitPatch((prev) => ({ ...prev, widgets: { ...prev.widgets, show_todo: v } }))
                 }
               />
+              <Toggle
+                label="显示计划面板"
+                checked={config.widgets.show_planner ?? true}
+                onChange={(v) =>
+                  commitPatch((prev) => ({ ...prev, widgets: { ...prev.widgets, show_planner: v } }))
+                }
+              />
             </div>
           </section>
 

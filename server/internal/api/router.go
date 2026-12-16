@@ -71,6 +71,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	bookmarksH := NewBookmarksHandler(deps.Store)
 	todosH := NewTodosHandler(deps.Store)
 	countdownsH := NewCountdownsHandler(deps.Store)
+	plansH := NewPlansHandler(deps.Store)
 	wallpaperH := NewWallpaperHandler(deps.Store, deps.Bing, deps.Config.WallpapersDir(), deps.Config.MaxUploadMB)
 	faviconH := NewFaviconHandler(deps.Favicon)
 	nodesH := NewNodesHandler(deps.Store, deps.Telemetry, deps.Config.CORSOrigins)
@@ -131,6 +132,13 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		v1.POST("/countdowns", adminGuard, countdownsH.Create)
 		v1.PUT("/countdowns/:id", adminGuard, countdownsH.Update)
 		v1.DELETE("/countdowns/:id", adminGuard, countdownsH.Delete)
+
+		// Planner Events (Exams / Homework / Deadlines / Tasks)
+		v1.GET("/plans", readGuard, plansH.List)
+		v1.POST("/plans", adminGuard, plansH.Create)
+		v1.DELETE("/plans/completed", adminGuard, plansH.ClearCompleted)
+		v1.PUT("/plans/:id", adminGuard, plansH.Update)
+		v1.DELETE("/plans/:id", adminGuard, plansH.Delete)
 
 		// Wallpapers & Bing Daily Proxy
 		v1.GET("/bing/wallpapers", readGuard, wallpaperH.ListBing)

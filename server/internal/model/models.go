@@ -70,6 +70,7 @@ type WidgetsConfig struct {
 	PomodoroShortBreak int  `json:"pomodoro_short_break"`
 	PomodoroLongBreak  int  `json:"pomodoro_long_break"`
 	ShowTodo           bool `json:"show_todo"`
+	ShowPlanner        bool `json:"show_planner"`
 	ShowTelemetry      bool `json:"show_telemetry"`
 	ShowCountdown      bool `json:"show_countdown"`
 }
@@ -129,6 +130,7 @@ func DefaultAppConfig() AppConfig {
 			PomodoroShortBreak: 5,
 			PomodoroLongBreak:  15,
 			ShowTodo:           true,
+			ShowPlanner:        true,
 			ShowTelemetry:      true,
 			ShowCountdown:      true,
 		},
@@ -178,6 +180,21 @@ type Countdown struct {
 	SortOrder  int    `json:"sort_order"`
 	CreatedAt  int64  `json:"created_at"`
 	UpdatedAt  int64  `json:"updated_at"`
+}
+
+// Plan represents a prioritized scheduled event, exam, homework, or deadline in the Planner Dock.
+type Plan struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Category    string `json:"category"`     // "exam" | "homework" | "task" | "event"
+	Priority    string `json:"priority"`     // "urgent" | "high" | "medium" | "low"
+	DueDate     string `json:"due_date"`     // optional YYYY-MM-DD
+	DueTime     string `json:"due_time"`     // optional HH:mm (requires due_date)
+	Notes       string `json:"notes"`        // optional multi-line notes
+	Completed   bool   `json:"completed"`
+	CompletedAt int64  `json:"completed_at"` // unix seconds when completed (0 if pending)
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
 }
 
 // Wallpaper represents metadata for a locally stored wallpaper image (user upload or favorited Bing wallpaper).
@@ -231,6 +248,7 @@ type ExportBundle struct {
 	Bookmarks  []Bookmark  `json:"bookmarks"`
 	Todos      []Todo      `json:"todos"`
 	Countdowns []Countdown `json:"countdowns"`
+	Plans      []Plan      `json:"plans"`
 }
 
 // MetricReport is the telemetry payload submitted by a server probe agent.

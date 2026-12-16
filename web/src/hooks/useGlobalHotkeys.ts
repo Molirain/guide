@@ -41,6 +41,7 @@ export function useGlobalHotkeys(searchInputRef: RefObject<HTMLInputElement | nu
 
       const hasOverlayOpen =
         store.authModalOpen ||
+        store.plannerModal.open ||
         store.bookmarkModal.open ||
         store.telemetryModalOpen ||
         Boolean(store.openFolderId) ||

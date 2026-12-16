@@ -158,6 +158,13 @@ function isGoogleFontHost(url) {
   return url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
 }
 
+function isFallbackFaviconHost(url) {
+  if (url.hostname === 'www.google.com' && url.pathname === '/s2/favicons') return true;
+  if (url.hostname.endsWith('.gstatic.com') && url.pathname.startsWith('/faviconV2')) return true;
+  if (url.hostname === 'icons.duckduckgo.com' && url.pathname.startsWith('/ip3/')) return true;
+  return false;
+}
+
 async function handleNavigation(request, event) {
   try {
     const cache = await caches.open(SHELL_CACHE);
@@ -336,6 +343,12 @@ self.addEventListener('fetch', (event) => {
     } else {
       event.respondWith(handleStaleWhileRevalidate(request, FONT_CACHE, MAX_FONT_ENTRIES, event));
     }
+    return;
+  }
+
+  // 8. Fallback public favicon providers (Google S2 / gstatic / DuckDuckGo) -> Cache-First on local SSD
+  if (!sameOrigin && isFallbackFaviconHost(url)) {
+    event.respondWith(handleCacheFirst(request, FAVICON_CACHE, MAX_FAVICON_ENTRIES, true));
     return;
   }
 

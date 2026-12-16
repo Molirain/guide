@@ -5,6 +5,7 @@ import { TopStatusBar } from '@/components/TopStatusBar';
 import { HeroClock } from '@/components/HeroClock';
 import { SearchBar } from '@/components/SearchBar';
 import { BookmarkGrid } from '@/components/BookmarkGrid';
+import { PlannerDock } from '@/components/PlannerDock';
 import { ProductivityDock } from '@/components/ProductivityDock';
 import { Toast } from '@/components/Toast';
 import { useTelemetrySocket } from '@/hooks/useTelemetrySocket';
@@ -25,6 +26,9 @@ const SettingsDrawer = lazy(() =>
 const BookmarkWidgetModal = lazy(() =>
   import('@/components/BookmarkWidgetModal').then((m) => ({ default: m.BookmarkWidgetModal })),
 );
+const PlannerDetailModal = lazy(() =>
+  import('@/components/PlannerDetailModal').then((m) => ({ default: m.PlannerDetailModal })),
+);
 const AuthModal = lazy(() =>
   import('@/components/AuthModal').then((m) => ({ default: m.AuthModal })),
 );
@@ -39,6 +43,7 @@ export function App() {
   const telemetryModalOpen = useAppStore((s) => s.telemetryModalOpen);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const bookmarkModalOpen = useAppStore((s) => s.bookmarkModal.open);
+  const plannerModalOpen = useAppStore((s) => s.plannerModal.open);
   const authModalOpen = useAppStore((s) => s.authModalOpen);
   const appUpdateAvailable = useAppStore((s) => s.appUpdateAvailable);
   const setAppUpdateAvailable = useAppStore((s) => s.setAppUpdateAvailable);
@@ -113,6 +118,9 @@ export function App() {
         </main>
       </div>
 
+      {/* Bottom-Left Collapsible Planner Dock (Fades out in Zen Mode) */}
+      <PlannerDock />
+
       {/* Bottom-Right Collapsible Pomodoro & Todo/Notes Dock */}
       <ProductivityDock />
 
@@ -122,11 +130,12 @@ export function App() {
         {telemetryModalOpen && <TelemetryModal />}
         {settingsOpen && <SettingsDrawer />}
         {bookmarkModalOpen && <BookmarkWidgetModal />}
+        {plannerModalOpen && <PlannerDetailModal />}
         {authModalOpen && <AuthModal />}
       </Suspense>
       {/* Subtle reload pill when Service Worker finishes downloading a newer frontend deployment */}
       {appUpdateAvailable && (
-        <div className="fixed bottom-5 left-5 z-50 fg-animate-modal">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 fg-animate-modal">
           <button
             type="button"
             onClick={() => window.location.reload()}

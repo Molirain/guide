@@ -25,7 +25,7 @@
 
 - 当环境变量 `ADMIN_PASSWORD` **未设置** 时：服务处于**单机免密模式**，所有读写与节点管理接口直接放行。
 - 当环境变量 `ADMIN_PASSWORD` **已设置** 时：
-  - **公开只读接口**：`GET /health`、`GET /auth/status`、`GET /config`、`GET /bookmarks`、`GET /todos`、`GET /countdowns`、`GET /wallpapers`、`GET /bing/wallpapers`、`GET /favicon`、`GET /telemetry/snapshot`、`WS /ws/telemetry`。
+  - **公开只读接口**：`GET /health`、`GET /auth/status`、`GET /bootstrap`、`GET /config`、`GET /bookmarks`、`GET /todos`、`GET /countdowns`、`GET /plans`、`GET /wallpapers`、`GET /bing/wallpapers`、`GET /favicon`、`GET /telemetry/snapshot`、`WS /ws/telemetry`（开启 `PRIVATE_MODE=true` 后除 `/health`、`/auth/*` 与锁屏壳 `/bootstrap` 外均需登录）。
   - **受保护接口**（需通过 `Authorization: Bearer <token>` 或 `HttpOnly` Cookie `focusguide_token` 鉴权）：
     - 所有写操作（`POST` / `PUT` / `DELETE`）及 `GET /export`、`POST /import`。
     - 全部节点管理接口（`GET/POST/PUT/DELETE /api/v1/nodes`）。
@@ -41,11 +41,13 @@
 | 鉴权 | `POST /auth/login` | `{ password }` → 返回 `{ token, expires_at }` 并下发 Cookie |
 | 鉴权 | `POST /auth/logout` | 清除鉴权 Cookie |
 | 配置 | `GET /config` / `PUT /config` | 读取 / 更新全局 `AppConfig` JSON |
-| 备份 | `GET /export` / `POST /import` | 导出 / 原子事务导入全量配置、书签、待办、倒计时 |
+| 备份 | `GET /export` / `POST /import` | 导出 / 原子事务导入全量配置、书签、待办、倒计时与计划事件 |
+| 聚合启动 | `GET /bootstrap` | 一次拉取全量启动状态（含 `plans`），支持 `ETag / 304` 零字节协商 |
 | 书签 | `GET/POST /bookmarks`、`PUT/DELETE /bookmarks/:id` | 支持 `type: "link" \| "folder"` 与 `parent_id` 嵌套 |
 | 排序 | `PUT /bookmarks/reorder` | 批量事务更新 `{ items: [{ id, parent_id, sort_order }] }` |
 | 待办/便签 | `GET/POST /todos`、`PUT/DELETE /todos/:id` | 支持 `type: "todo" \| "note"`、`completed`、`pinned`、`sort_order` |
 | 倒计时 | `GET/POST /countdowns`、`PUT/DELETE /countdowns/:id` | 支持 `pinned` 自动互斥置顶 |
+| 计划面板 | `GET/POST /plans`、`PUT/DELETE /plans/:id`、`DELETE /plans/completed` | 支持 `category`（`exam`/`homework`/`task`/`event`）、`priority`（`urgent`/`high`/`medium`/`low`）、可选 `due_date`/`due_time` 与备注，按优先级与剩余时间自动排序 |
 | Bing 壁纸 | `GET /bing/wallpapers` | 代理最近 8 天中文区 Bing 每日壁纸（内存 + 磁盘 6h 缓存） |
 | 本地壁纸 | `GET /wallpapers`、`POST /wallpapers/upload`、`DELETE /wallpapers/:id` | 限制大小与真实图片 MIME，静态访问路径 `/uploads/wallpapers/:filename` |
 | 图标代理 | `GET /favicon?url=...` | 解析 `<link rel="icon">` / `/favicon.ico`，缓存至 `data/icons/`；失败返回 `404` |

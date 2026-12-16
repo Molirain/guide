@@ -54,6 +54,7 @@ func (h *BootstrapHandler) Get(c *gin.Context) {
 			"bookmarks":       []model.Bookmark{},
 			"todos":           []model.Todo{},
 			"countdowns":      []model.Countdown{},
+			"plans":           []model.Plan{},
 			"wallpapers":      []model.Wallpaper{},
 			"bing_wallpapers": []model.BingWallpaper{},
 			"bing_has_more":   false,
@@ -114,6 +115,11 @@ func (h *BootstrapHandler) Get(c *gin.Context) {
 		handleStoreErr(c, err)
 		return
 	}
+	plans, err := h.store.ListPlans(ctx)
+	if err != nil {
+		handleStoreErr(c, err)
+		return
+	}
 	wallpapers, err := h.store.ListWallpapers(ctx)
 	if err != nil {
 		handleStoreErr(c, err)
@@ -132,6 +138,7 @@ func (h *BootstrapHandler) Get(c *gin.Context) {
 		"bookmarks":       bookmarks,
 		"todos":           todos,
 		"countdowns":      countdowns,
+		"plans":           plans,
 		"wallpapers":      wallpapers,
 		"bing_wallpapers": bingItems,
 		"bing_has_more":   bingHasMore,

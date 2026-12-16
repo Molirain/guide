@@ -11,6 +11,125 @@ const SESSION_COOLDOWN_KEY = 'fg_favicon_sync_cooldown_v1';
 const SESSION_COOLDOWN_MS = 15 * 60 * 1000;
 const DIRECT_ORIGIN_KEY = 'fg_direct_icon_origins_v1';
 const DIRECT_ORIGIN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Weekly recheck against server cache
+const RESOLVED_ICON_KEY = 'fg_resolved_icon_cache_v1';
+const RESOLVED_URL_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for winning icon URL
+const RESOLVED_NONE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for sites with genuinely no icon
+
+export type ResolvedIconEntry =
+  | { kind: 'url'; src: string; exp: number }
+  | { kind: 'none'; exp: number };
+
+let resolvedMemCache: Record<string, ResolvedIconEntry> | null = null;
+
+/**
+ * Validates that a hostname is a genuine fetchable domain/IP (prevents partial keystroke spam
+ * like "f", "fl", "h'tsidportal..." from firing useless DNS/HTTP requests while editing a URL).
+ */
+export function isValidFetchableHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (!h || h.length > 253) return false;
+  if (h === 'localhost') return true;
+  // Bracketed IPv6 literal
+  if (h.startsWith('[') && h.endsWith(']')) {
+    return /^[0-9a-f:]+$/i.test(h.slice(1, -1));
+  }
+  // Must contain a dot (valid domain or IPv4) and only safe hostname characters
+  if (!h.includes('.') || h.startsWith('.') || h.endsWith('.') || h.includes('..')) {
+    return false;
+  }
+  if (!/^[a-z0-9.-]+$/i.test(h)) {
+    return false;
+  }
+  const labels = h.split('.');
+  const tld = labels[labels.length - 1];
+  // Either IPv4 (all numeric labels) or TLD with >= 2 chars
+  const isIPv4 = labels.length === 4 && labels.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+  return isIPv4 || tld.length >= 2;
+}
+
+function loadResolvedCache(): Record<string, ResolvedIconEntry> {
+  if (resolvedMemCache !== null) return resolvedMemCache;
+  const fresh: Record<string, ResolvedIconEntry> = {};
+  try {
+    const raw = window.localStorage.getItem(RESOLVED_ICON_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, ResolvedIconEntry>;
+      const now = Date.now();
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && typeof v.exp === 'number' && v.exp > now && (v.kind === 'none' || (v.kind === 'url' && typeof v.src === 'string' && v.src))) {
+          fresh[k] = v;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  resolvedMemCache = fresh;
+  return fresh;
+}
+
+function persistResolvedCache(map: Record<string, ResolvedIconEntry>): void {
+  resolvedMemCache = map;
+  try {
+    const entries = Object.entries(map);
+    // Keep storage tidy (cap at 300 origins)
+    const trimmed = entries.length > 300 ? Object.fromEntries(entries.slice(entries.length - 300)) : map;
+    resolvedMemCache = trimmed;
+    window.localStorage.setItem(RESOLVED_ICON_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors.
+  }
+}
+
+export function getResolvedIcon(rawUrl: string): ResolvedIconEntry | null {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin) return null;
+  const map = loadResolvedCache();
+  const entry = map[origin];
+  if (!entry) return null;
+  if (entry.exp <= Date.now()) {
+    delete map[origin];
+    persistResolvedCache(map);
+    return null;
+  }
+  return entry;
+}
+
+export function rememberResolvedIcon(rawUrl: string, src: string): void {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin || !src) return;
+  // Normalize ephemeral &v=... cache-buster on backend proxy URLs before saving so F5 reuses canonical SW cache.
+  let canonicalSrc = src;
+  if (canonicalSrc.startsWith('/api/v1/favicon?')) {
+    canonicalSrc = canonicalSrc.replace(/&v=\d+$/, '');
+  }
+  const map = loadResolvedCache();
+  const prev = map[origin];
+  const now = Date.now();
+  if (prev && prev.kind === 'url' && prev.src === canonicalSrc && prev.exp - now > RESOLVED_URL_TTL_MS / 2) {
+    return;
+  }
+  map[origin] = { kind: 'url', src: canonicalSrc, exp: now + RESOLVED_URL_TTL_MS };
+  persistResolvedCache(map);
+}
+
+export function rememberNoIcon(rawUrl: string): void {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin) return;
+  const map = loadResolvedCache();
+  map[origin] = { kind: 'none', exp: Date.now() + RESOLVED_NONE_TTL_MS };
+  persistResolvedCache(map);
+}
+
+export function clearResolvedIcon(rawUrl: string): void {
+  const origin = normalizeOrigin(rawUrl);
+  if (!origin) return;
+  const map = loadResolvedCache();
+  if (origin in map) {
+    delete map[origin];
+    persistResolvedCache(map);
+  }
+}
 
 function readDirectOrigins(): Record<string, number> {
   try {
@@ -70,7 +189,9 @@ export function clearOriginDirect(rawUrl: string): void {
 export function clearAllOriginDirectHints(): void {
   try {
     window.localStorage.removeItem(DIRECT_ORIGIN_KEY);
+    window.localStorage.removeItem(RESOLVED_ICON_KEY);
     window.sessionStorage.removeItem(SESSION_COOLDOWN_KEY);
+    resolvedMemCache = {};
     attemptedOrigins.clear();
   } catch {
     // Ignore storage errors.
@@ -126,9 +247,12 @@ function clearOriginCooldown(origin: string): void {
 
 export function normalizeOrigin(rawUrl: string): string {
   try {
-    const normalized = rawUrl.includes('://') ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    const normalized = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
     const u = new URL(normalized);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (!isValidFetchableHost(u.hostname)) return '';
     return `${u.protocol}//${u.host}`;
   } catch {
     return '';
@@ -377,6 +501,7 @@ export async function syncSingleFavicon(targetUrl: string, force = false): Promi
     await api.uploadFaviconCache(targetUrl, blob);
     clearOriginCooldown(origin);
     clearOriginDirect(targetUrl);
+    clearResolvedIcon(targetUrl);
     bumpFaviconCacheVersion(targetUrl);
     return true;
   } catch {
